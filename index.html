@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ON_Asset Generator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css?v=55">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand-block">
+    <div class="brand-mark" aria-label="Only Noise"><img src="assets/brandmark.svg" alt=""></div>
+    <div class="brand">ON_ASSET GENERATOR</div>
+  </div>
+  <div class="top-right">
+    <div class="status" id="status">READY</div>
+    <span class="top-sep" aria-hidden="true">|</span>
+    <div class="version" id="appVersion">v—</div>
+    <a class="gdrive-link" href="https://drive.google.com/drive/u/4/folders/1I_VFxpWncKPjOcEobvRd7yjBg8HXy-GG" target="_blank" rel="noopener noreferrer">ON_GDRIVE</a>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <section class="panel">
+      <label>ARTIST
+        <input type="text" id="artistInput" class="caps" placeholder="Artist" value="" autocomplete="off" spellcheck="false">
+      </label>
+      <label>TITLE
+        <input type="text" id="titleInput" class="caps" placeholder="Untitled" value="" autocomplete="off" spellcheck="false">
+      </label>
+      <label>RELEASE NO.
+        <div class="prefixed">
+          <span class="prefix">ON_</span>
+          <input type="number" id="releaseInput" min="0" max="999" value="1">
+        </div>
+      </label>
+    </section>
+
+    <section class="panel">
+      <h2>AUDIO</h2>
+      <label class="file-drop">
+        <input type="file" id="audioInput" accept="audio/mpeg,audio/mp3,audio/*">
+        <span class="file-label" id="audioLabel">UPLOAD MP3</span>
+      </label>
+      <div class="meta-grid" id="audioMeta">
+        <div><span>LENGTH</span><input class="meta-val" id="metaLength" type="text" value="" placeholder="--:--" autocomplete="off" spellcheck="false"></div>
+        <div><span>BITRATE</span><input class="meta-val" id="metaBitrate" type="text" value="" placeholder="--- kbps" autocomplete="off" spellcheck="false"></div>
+        <div><span>SAMPLE</span><input class="meta-val" id="metaSample" type="text" value="" placeholder="-- kHz" autocomplete="off" spellcheck="false"></div>
+        <div><span>BPM</span><input class="meta-val" id="metaBpm" type="text" value="" placeholder="---" autocomplete="off" spellcheck="false"></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>ARTWORK</h2>
+      <label class="file-drop">
+        <input type="file" id="artworkInput" accept="image/*">
+        <span class="file-label" id="artworkLabel">UPLOAD ARTWORK</span>
+      </label>
+      <div class="thumb empty" id="artworkThumb"></div>
+    </section>
+
+  </aside>
+
+  <section class="workspace">
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-tab="1">01_STICKER</button>
+      <button class="tab" data-tab="2">02_CODEART</button>
+      <button class="tab" data-tab="3">03_SPINNER</button>
+      <button class="tab" data-tab="4">04_ARTWORK</button>
+    </nav>
+
+    <div class="tab-panels">
+      <div class="tab-panel active" data-panel="1">
+        <div class="preview-wrap">
+          <canvas id="canvas3"></canvas>
+        </div>
+      </div>
+      <div class="tab-panel" data-panel="2">
+        <div class="preview-wrap">
+          <canvas id="canvas1" width="1080" height="1920"></canvas>
+        </div>
+      </div>
+      <div class="tab-panel" data-panel="3">
+        <div class="preview-wrap">
+          <canvas id="canvas2" width="1080" height="1920"></canvas>
+        </div>
+      </div>
+      <div class="tab-panel" data-panel="4">
+        <div class="preview-wrap">
+          <canvas id="canvas4" width="1080" height="1350"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <section class="audio-bar no-audio" id="trimBlock">
+      <div class="trim-wave" id="trimWave">
+        <canvas id="trimCanvas"></canvas>
+        <div class="wave-placeholder">[MP3 REQUIRED]</div>
+        <div class="trim-window" id="trimWindow">
+          <div class="trim-handle trim-handle-left">
+            <button class="edge-nudge" id="nudgeStart-" type="button" title="Start −0.1s" aria-label="Start −0.1s"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 3 L4.5 6 L7.5 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            <button class="edge-nudge" id="nudgeStart+" type="button" title="Start +0.1s" aria-label="Start +0.1s"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 L7.5 6 L4.5 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </div>
+          <div class="trim-handle trim-handle-right">
+            <button class="edge-nudge" id="nudgeEnd+" type="button" title="End +0.1s" aria-label="End +0.1s"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 L7.5 6 L4.5 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            <button class="edge-nudge" id="nudgeEnd-" type="button" title="End −0.1s" aria-label="End −0.1s"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 3 L4.5 6 L7.5 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </div>
+        </div>
+        <div class="trim-playhead" id="trimPlayhead" hidden></div>
+      </div>
+      <div class="audio-controls">
+        <div class="ab-row">
+          <span class="ab-label">LENGTH</span>
+          <input class="ab-cell-input" id="trimLengthInput" type="text" value="" placeholder="--" autocomplete="off" spellcheck="false" disabled>
+        </div>
+        <button class="ab-play" id="trimPlay" type="button" disabled>▶ PREVIEW</button>
+      </div>
+    </section>
+  </section>
+
+  <aside class="sidebar sidebar-right">
+    <section class="panel">
+      <h2>COLORWAY</h2>
+      <div class="colorways" id="colorways">
+        <button class="cw active" data-cw="0" style="--swatch:#000" aria-label="Black"></button>
+        <button class="cw" data-cw="1" style="--swatch:#EBEBED" aria-label="White"></button>
+        <button class="cw" data-cw="2" style="--swatch:#0000FF" aria-label="Blue"></button>
+        <button class="cw" data-cw="3" style="--swatch:#FF2B00" aria-label="Orange"></button>
+        <button class="cw" data-cw="4" style="--swatch:linear-gradient(135deg,#ff6a00 0%,#ee0979 50%,#0044ff 100%)" aria-label="Artwork blur"></button>
+      </div>
+    </section>
+
+    <div class="ctrl-panels">
+
+      <div class="ctrl-panel active" data-ctrl="1">
+        <section class="panel">
+          <h2>STICKER</h2>
+          <p class="hint">3000×3000 image recommended.</p>
+          <div class="ctrl-group export-row">
+            <div class="export-stats">
+              <div><span>SIZE</span><b>3000 × 3000</b></div>
+              <div><span>TYPE</span><b>PNG</b></div>
+            </div>
+            <button class="btn primary full" id="export3">EXPORT PNG</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="ctrl-panel" data-ctrl="2">
+        <section class="panel">
+          <h2>CODEART</h2>
+          <div class="ctrl-group">
+            <span class="ctrl-label">FRAME</span>
+            <div class="pills" id="framePills">
+              <button class="pill active" data-frame="bleed">BLEED</button>
+              <button class="pill" data-frame="contain">CONTAIN</button>
+            </div>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">TYPE</span>
+            <div class="pills wrap" id="genPills">
+              <button class="pill active" data-gen="0">PHYLLO</button>
+              <button class="pill" data-gen="1">LISSAJOUS</button>
+              <button class="pill" data-gen="2">FLOW</button>
+              <button class="pill" data-gen="3">TRUCHET</button>
+              <button class="pill" data-gen="4">ORB</button>
+              <button class="pill" data-gen="5">VECTOR</button>
+            </div>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">FX</span>
+            <div class="pills" id="fxPills">
+              <button class="pill active" data-fx="line">LINE</button>
+              <button class="pill" data-fx="noise">NOISE</button>
+            </div>
+          </div>
+          <div class="ctrl-group btn-row">
+            <button class="btn" id="regenBtn">↻ REGEN</button>
+            <button class="btn" id="pauseBtn">⏸ PAUSE</button>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">ZOOM</span>
+            <input type="range" id="zoomSlider" min="50" max="200" value="100">
+            <span class="zoom-val" id="zoomVal">100%</span>
+          </div>
+          <div class="ctrl-group export-row">
+            <div class="export-stats">
+              <div><span>SIZE</span><b>1080 × 1920</b></div>
+              <div><span>TYPE</span><b id="exportTypeLabel1">MP4 · 15s</b></div>
+            </div>
+            <button class="btn primary full" id="export1">EXPORT 15s MP4</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="ctrl-panel" data-ctrl="3">
+        <section class="panel">
+          <h2>SPINNER</h2>
+          <div class="ctrl-group">
+            <span class="ctrl-label">RINGS</span>
+            <input type="range" id="ringsSlider" min="20" max="500" value="43">
+            <span class="zoom-val" id="ringsVal">43</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">SPEED</span>
+            <input type="range" id="speedSlider" min="0" max="100" value="0">
+            <span class="zoom-val" id="speedVal">0</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">DRIFT</span>
+            <input type="range" id="driftSlider" min="0" max="100" value="2">
+            <span class="zoom-val" id="driftVal">2</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">SCATTER</span>
+            <input type="range" id="scatterSlider" min="0" max="100" value="2">
+            <span class="zoom-val" id="scatterVal">2</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">GAPS</span>
+            <input type="range" id="gapsSlider" min="0" max="80" value="0">
+            <span class="zoom-val" id="gapsVal">0</span>
+          </div>
+          <div class="ctrl-group export-row">
+            <div class="export-stats">
+              <div><span>SIZE</span><b>1080 × 1920</b></div>
+              <div><span>TYPE</span><b id="exportTypeLabel2">MP4 · 15s</b></div>
+            </div>
+            <button class="btn primary full" id="export2">EXPORT 15s MP4</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="ctrl-panel" data-ctrl="4">
+        <section class="panel">
+          <h2>ARTWORK</h2>
+          <div class="ctrl-group">
+            <span class="ctrl-label">CORNER RADIUS</span>
+            <input type="range" id="radiusSlider" min="0" max="48" value="4">
+            <span class="zoom-val" id="radiusVal">4px</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">BEVEL SIZE</span>
+            <input type="range" id="bevelSizeSlider" min="0" max="60" value="2">
+            <span class="zoom-val" id="bevelSizeVal">2px</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">BEVEL BLUR</span>
+            <input type="range" id="bevelBlurSlider" min="0" max="40" value="1">
+            <span class="zoom-val" id="bevelBlurVal">1px</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">BEVEL HIGHLIGHT</span>
+            <input type="range" id="bevelHiSlider" min="0" max="100" value="25">
+            <span class="zoom-val" id="bevelHiVal">25%</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">BEVEL SHADOW</span>
+            <input type="range" id="bevelLoSlider" min="0" max="100" value="20">
+            <span class="zoom-val" id="bevelLoVal">20%</span>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">DROP SHADOW</span>
+            <input type="range" id="shadowOpSlider" min="0" max="100" value="15">
+            <span class="zoom-val" id="shadowOpVal">15%</span>
+          </div>
+          <div class="ctrl-group export-row">
+            <div class="export-stats">
+              <div><span>SIZE</span><b>1080 × 1350</b></div>
+              <div><span>TYPE</span><b>PNG</b></div>
+            </div>
+            <button class="btn primary full" id="export4">EXPORT PNG</button>
+          </div>
+        </section>
+      </div>
+
+    </div>
+  </aside>
+</main>
+
+<script src="js/audio.js?v=55"></script>
+<script src="js/svg-loader.js?v=55"></script>
+<script src="js/generators.js?v=55"></script>
+<script src="js/assets.js?v=55"></script>
+<script src="js/recorder.js?v=55"></script>
+<script src="js/app.js?v=55"></script>
+</body>
+</html>
