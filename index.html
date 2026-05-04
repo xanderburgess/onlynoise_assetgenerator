@@ -4,10 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ON_ASSET GENERATOR</title>
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@300;400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=68">
+<link rel="stylesheet" href="styles.css?v=82">
 </head>
 <body>
 <header class="topbar">
@@ -32,12 +33,21 @@
       <label>TITLE
         <input type="text" id="titleInput" class="caps" placeholder="Untitled" value="" autocomplete="off" spellcheck="false">
       </label>
-      <label>RELEASE NO.
-        <div class="prefixed">
-          <span class="prefix">ON_</span>
-          <input type="number" id="releaseInput" min="0" max="999" value="1">
-        </div>
-      </label>
+      <div class="catalog-row">
+        <label>CATALOG NO.
+          <div class="prefixed">
+            <span class="prefix">ON_</span>
+            <input type="number" id="releaseInput" min="0" max="999" value="1">
+          </div>
+        </label>
+        <label>RELEASE DATE
+          <div class="date-parts">
+            <input type="text" id="releaseDateDD" class="date-cell" maxlength="2" inputmode="numeric" placeholder="DD" autocomplete="off" spellcheck="false">
+            <input type="text" id="releaseDateMM" class="date-cell" maxlength="2" inputmode="numeric" placeholder="MM" autocomplete="off" spellcheck="false">
+            <input type="text" id="releaseDateYY" class="date-cell" maxlength="2" inputmode="numeric" placeholder="YY" autocomplete="off" spellcheck="false">
+          </div>
+        </label>
+      </div>
     </section>
 
     <section class="panel">
@@ -68,10 +78,10 @@
   <section class="workspace">
     <nav class="tabs" id="tabs">
       <button class="tab active" data-tab="1">01_STICKER</button>
-      <button class="tab" data-tab="2">02_CODEART</button>
+      <button class="tab" data-tab="2">02_ARTWORK</button>
       <button class="tab" data-tab="3">03_SPINNER</button>
-      <button class="tab" data-tab="4">04_ARTWORK</button>
-      <button class="tab" data-tab="5">05_ANALYSER</button>
+      <button class="tab" data-tab="4">04_CODEART</button>
+      <button class="tab" data-tab="5">05_ANALYSIS</button>
       <button class="tab" data-tab="6">06_VIDEO</button>
     </nav>
 
@@ -83,7 +93,7 @@
       </div>
       <div class="tab-panel" data-panel="2">
         <div class="preview-wrap">
-          <canvas id="canvas1" width="1080" height="1920"></canvas>
+          <canvas id="canvas4" width="1080" height="1350"></canvas>
         </div>
       </div>
       <div class="tab-panel" data-panel="3">
@@ -93,7 +103,7 @@
       </div>
       <div class="tab-panel" data-panel="4">
         <div class="preview-wrap">
-          <canvas id="canvas4" width="1080" height="1350"></canvas>
+          <canvas id="canvas1" width="1080" height="1920"></canvas>
         </div>
       </div>
       <div class="tab-panel" data-panel="5">
@@ -162,9 +172,18 @@
         </section>
       </div>
 
-      <div class="ctrl-panel" data-ctrl="2">
+      <div class="ctrl-panel" data-ctrl="4">
         <section class="panel">
           <h2>CODEART</h2>
+          <div class="ctrl-group">
+            <span class="ctrl-label">TYPE</span>
+            <select id="genSelect" class="select-input">
+              <option value="0">ASCII</option>
+              <option value="1">WAVE</option>
+              <option value="2">FLOW</option>
+              <option value="3">VECTOR</option>
+            </select>
+          </div>
           <div class="ctrl-group">
             <span class="ctrl-label">FRAME</span>
             <div class="pills" id="framePills">
@@ -173,31 +192,70 @@
             </div>
           </div>
           <div class="ctrl-group">
-            <span class="ctrl-label">TYPE</span>
-            <div class="pills wrap" id="genPills">
-              <button class="pill active" data-gen="0">PHYLLO</button>
-              <button class="pill" data-gen="1">LISSAJOUS</button>
-              <button class="pill" data-gen="2">FLOW</button>
-              <button class="pill" data-gen="3">TRUCHET</button>
-              <button class="pill" data-gen="4">ORB</button>
-              <button class="pill" data-gen="5">VECTOR</button>
-            </div>
-          </div>
-          <div class="ctrl-group">
-            <span class="ctrl-label">FX</span>
-            <div class="pills" id="fxPills">
-              <button class="pill active" data-fx="line">LINE</button>
-              <button class="pill" data-fx="noise">NOISE</button>
-            </div>
-          </div>
-          <div class="ctrl-group btn-row">
-            <button class="btn" id="regenBtn">↻ REGEN</button>
-            <button class="btn" id="pauseBtn">⏸ PAUSE</button>
-          </div>
-          <div class="ctrl-group">
             <span class="ctrl-label">ZOOM</span>
-            <input type="range" id="zoomSlider" min="50" max="200" value="100">
+            <input type="range" id="zoomSlider" min="50" max="400" value="100">
             <span class="zoom-val" id="zoomVal">100%</span>
+          </div>
+
+          <!-- ASCII-specific controls -->
+          <div class="type-sub" data-type="0">
+            <div class="ctrl-group">
+              <span class="ctrl-label">MODE</span>
+              <div class="pills" id="asciiModePills">
+                <button class="pill active" data-ascii-mode="flow">FLOW</button>
+                <button class="pill" data-ascii-mode="pulse">PULSE</button>
+              </div>
+            </div>
+            <div class="ctrl-group">
+              <span class="ctrl-label">CHARSET</span>
+              <select id="asciiCharset" class="select-input">
+                <option value="circles">CIRCLES</option>
+                <option value="dots">DOTS</option>
+                <option value="punct">PUNCT</option>
+                <option value="ascii">ASCII</option>
+                <option value="lines">LINES</option>
+                <option value="blocks">BLOCKS</option>
+              </select>
+            </div>
+            <div class="ctrl-group">
+              <span class="ctrl-label">SPACING</span>
+              <input type="range" id="asciiSpacing" min="10" max="32" value="15">
+              <span class="zoom-val" id="asciiSpacingVal">15px</span>
+            </div>
+            <div class="ctrl-group">
+              <span class="ctrl-label">THRESHOLD</span>
+              <input type="range" id="asciiThreshold" min="0" max="50" value="4">
+              <span class="zoom-val" id="asciiThresholdVal">4%</span>
+            </div>
+          </div>
+
+          <!-- FLOW-specific controls -->
+          <div class="type-sub" data-type="2">
+            <div class="ctrl-group">
+              <span class="ctrl-label">FX</span>
+              <div class="pills" id="fxPills">
+                <button class="pill active" data-fx="line">LINE</button>
+                <button class="pill" data-fx="noise">NOISE</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- VECTOR-specific controls -->
+          <div class="type-sub" data-type="3">
+            <div class="ctrl-group">
+              <span class="ctrl-label">DENSITY</span>
+              <input type="range" id="vectorDensity" min="20" max="100" value="50">
+              <span class="zoom-val" id="vectorDensityVal">50%</span>
+            </div>
+            <div class="ctrl-group">
+              <span class="ctrl-label">RANDOMNESS</span>
+              <input type="range" id="vectorRandomness" min="0" max="100" value="60">
+              <span class="zoom-val" id="vectorRandomnessVal">60%</span>
+            </div>
+          </div>
+
+          <div class="ctrl-group btn-row">
+            <button class="btn full" id="regenBtn">↻ REGEN</button>
           </div>
           <div class="ctrl-group export-row">
             <div class="export-stats">
@@ -249,7 +307,7 @@
 
       <div class="ctrl-panel" data-ctrl="5">
         <section class="panel">
-          <h2>ANALYSER</h2>
+          <h2>ANALYSIS</h2>
           <div class="ctrl-group">
             <span class="ctrl-label">LAYOUT</span>
             <div class="pills wrap" id="layoutPills5">
@@ -360,7 +418,7 @@
         </section>
       </div>
 
-      <div class="ctrl-panel" data-ctrl="4">
+      <div class="ctrl-panel" data-ctrl="2">
         <section class="panel">
           <h2>ARTWORK</h2>
           <div class="ctrl-group">
@@ -407,13 +465,13 @@
   </aside>
 </main>
 
-<script src="js/audio.js?v=68"></script>
-<script src="js/svg-loader.js?v=68"></script>
-<script src="js/generators.js?v=68"></script>
-<script src="js/analyser.js?v=68"></script>
-<script src="js/assets.js?v=68"></script>
-<script src="js/video.js?v=68"></script>
-<script src="js/recorder.js?v=68"></script>
-<script src="js/app.js?v=68"></script>
+<script src="js/audio.js?v=82"></script>
+<script src="js/svg-loader.js?v=82"></script>
+<script src="js/generators.js?v=82"></script>
+<script src="js/analyser.js?v=82"></script>
+<script src="js/assets.js?v=82"></script>
+<script src="js/video.js?v=82"></script>
+<script src="js/recorder.js?v=82"></script>
+<script src="js/app.js?v=82"></script>
 </body>
 </html>

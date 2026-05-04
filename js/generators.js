@@ -1,7 +1,12 @@
-// 6 high-variation generative visual types for Asset 1.
-// Each generator's init() pulls many parameters from the seed so REGEN produces
-// wildly different outputs. draw(ctx, t, state, palette, frame) renders at time t in [0,1)
-// over a 15s loop so animations loop cleanly.
+// 7 audio-reactive generative visual types for Asset 1 (CODEART).
+//
+// Per-song "brand": init(songSeed, regenSeed). songSeed picks the family
+// (mode, density tier, motion mode, palette of characters), regenSeed
+// only perturbs *within* that family — so every uploaded song produces a
+// distinct visual identity but REGEN stays inside that song's range.
+//
+// draw(ctx, t, state, palette, frame, fxMode) renders at time t in [0,1)
+// over a 15s loop. Frame is { w, h, cx, cy, waveform, lyrics, title }.
 window.OnlyNoiseGenerators = (function () {
 
   // ---------- seedable RNG ----------
@@ -19,269 +24,387 @@ window.OnlyNoiseGenerators = (function () {
   function irand(rng, a, b) { return a + Math.floor(rng() * (b - a + 1)); }
 
   function hexA(hex, a) {
-    if (hex[0] !== '#') return hex;
+    if (!hex || hex[0] !== '#') return hex;
     const r = parseInt(hex.slice(1, 3), 16);
     const g = parseInt(hex.slice(3, 5), 16);
     const b = parseInt(hex.slice(5, 7), 16);
     return `rgba(${r},${g},${b},${a})`;
   }
 
-  function sampleWf(wf, p) {
-    if (!wf || wf.length === 0) return 0;
-    const i = Math.floor(p * wf.length) % wf.length;
-    return wf[i];
-  }
-
-  // ---------- 0. PHYLLO (Fibonacci sphere with parastichies, callouts) ----------
-  function initPhyllo(seed) {
-    const rng = mulberry32(seed);
+  function makeSeeds(songSeed, regenSeed) {
     return {
-      rng,
-      N: irand(rng, 600, 1600),
-      parastichy: pick(rng, [8, 13, 21, 34, 55]),
-      dotStyle: pick(rng, ['circle', 'ring', 'square', 'dual']),
-      sphereTilt: rand(rng, 0.2, 0.7),
-      rotSpeed: rand(rng, 0.3, 1.2) * (rng() < 0.5 ? -1 : 1),
-      polarBias: rng() < 0.5 ? 0 : rand(rng, 0.5, 1.5),
-      hasGuides: rng() < 0.7,
-      hasCallouts: rng() < 0.6,
-      ringCount: rng() < 0.4 ? 0 : irand(rng, 3, 8),
+      song: mulberry32((songSeed >>> 0) || 1),
+      regen: mulberry32(((regenSeed ^ 0x5a17b00b) >>> 0) || 1),
     };
   }
-  function drawPhyllo(ctx, t, st, pal, frame) {
-    const { w, h, cx, cy } = frame;
-    const r = Math.min(w, h) * 0.36;
+
+  // ---------- audio frame helper ----------
+  function getAudioFrame(t, frame) {
+    const audio = window.OnlyNoiseAudio;
+    const live = (audio && audio.getActiveAnalyser) ? audio.getActiveAnalyser() : null;
+    if (live) {
+      const fft = new Uint8Array(live.frequencyBinCount);
+      const wave = new Uint8Array(live.fftSize);
+      live.getByteFrequencyData(fft);
+      live.getByteTimeDomainData(wave);
+      let peak = 0, sumSq = 0;
+      for (let i = 0; i < wave.length; i++) {
+        const v = (wave[i] - 128) / 128;
+        sumSq += v * v;
+        const a = Math.abs(v);
+        if (a > peak) peak = a;
+      }
+      return { fft, wave, peak, rms: Math.sqrt(sumSq / wave.length), live: true };
+    }
+    const wf = frame && frame.waveform;
+    const N = 512, W = 1024;
+    const fft = new Uint8Array(N);
+    const wave = new Uint8Array(W);
+    const env = wf
+      ? wf[Math.floor(t * wf.length) % wf.length]
+      : 0.5 + 0.4 * Math.sin(t * Math.PI * 2 * 4);
+    for (let i = 0; i < N; i++) {
+      const f = i / N;
+      const rolloff = Math.exp(-f * 1.8) * (0.6 + 0.4 * Math.cos(f * 28 + t * 6));
+      const beat = 0.5 + 0.5 * Math.sin(t * Math.PI * 2 * (1 + (i & 7)));
+      fft[i] = Math.max(0, Math.min(255, env * 295 * rolloff * (0.5 + 0.6 * beat)));
+    }
+    for (let i = 0; i < W; i++) {
+      const p = (t + (i / W) * 0.04) % 1;
+      const wEnv = wf ? wf[Math.floor(p * wf.length) % wf.length] : env;
+      const v = wEnv * Math.sin(i * 0.18 + t * 32) * 0.95;
+      wave[i] = 128 + Math.max(-128, Math.min(127, v * 127));
+    }
+    return { fft, wave, peak: env, rms: env * 0.7, live: false };
+  }
+
+  // ---------- ascii atlas (cached on state) ----------
+  function ensureAtlas(st, key, fontSize, chars, color) {
+    const wantKey = `${key}|${fontSize}|${chars}|${color}`;
+    if (st._atlases && st._atlases[wantKey]) return st._atlases[wantKey];
+    const measure = document.createElement('canvas').getContext('2d');
+    measure.font = `400 ${fontSize}px "Roboto Mono", monospace`;
+    const charW = Math.max(1, Math.ceil(measure.measureText('M').width));
+    const charH = Math.max(1, Math.ceil(fontSize * 1.25));
+    const atlas = document.createElement('canvas');
+    atlas.width = charW * chars.length;
+    atlas.height = charH;
+    const aCtx = atlas.getContext('2d');
+    aCtx.fillStyle = color;
+    aCtx.font = `400 ${fontSize}px "Roboto Mono", monospace`;
+    aCtx.textBaseline = 'middle';
+    aCtx.textAlign = 'center';
+    for (let i = 0; i < chars.length; i++) {
+      aCtx.fillText(chars[i], i * charW + charW / 2, charH / 2);
+    }
+    if (!st._atlases) st._atlases = {};
+    st._atlases[wantKey] = { canvas: atlas, charW, charH, chars };
+    return st._atlases[wantKey];
+  }
+
+  function pad2(n) { return String(Math.max(0, Math.min(99, n | 0))).padStart(2, '0'); }
+
+  // =========================================================
+  // 0. ASCII — audio reactive ASCII flow with depth
+  //    Concentric/spiral character field with multiple focal
+  //    points; abstract (not eye-shaped). Each song gets a
+  //    different character set, focal arrangement, ring freq.
+  // =========================================================
+  // Named charsets — runtime-selectable from the UI.
+  const ASCII_CHARSETS = {
+    circles: ' .·∙•○◎●',
+    blocks:  ' ░▒▓█',
+    punct:   ' .,:;-=+oO0%@',
+    ascii:   ' .-:=+*o#',
+    lines:   ' .|/\\-+*#',
+    dots:    ' .,°·•∙',
+  };
+  function initAscii(songSeed, regenSeed) {
+    const { song: s, regen: r } = makeSeeds(songSeed, regenSeed);
+    return {
+      // Both modes use the same generator state — `mode` is read at draw time
+      // from frame.userOpts so the user can flip without REGEN.
+      ringFreq: rand(s, 1.8, 3.4),
+      spiral: rand(s, -2.6, 2.6),
+      twist: rand(s, 0, Math.PI * 2),
+      spinSpeed: rand(s, 0.25, 0.85) * (s() < 0.5 ? -1 : 1),
+      depthAmt: rand(s, 0.30, 0.55),
+      audioBoost: rand(s, 0.18, 0.32),
+      bandRegions: irand(s, 5, 9),
+      bandAmt: rand(s, 0.45, 0.85),
+      spotCount: irand(s, 2, 4),
+      spotSpeedA: rand(s, 0.35, 0.85) * (s() < 0.5 ? -1 : 1),
+      spotSpeedB: rand(s, 0.55, 1.10) * (s() < 0.5 ? -1 : 1),
+      spotRadius: rand(s, 0.18, 0.32),
+      spotStrength: rand(s, 0.30, 0.55),
+      // PULSE mode parameters — multi-focal pulsating field
+      pulseCenters: irand(s, 2, 4),
+      pulseOffset: rand(s, 0.10, 0.22),
+      pulseRate: rand(s, 0.5, 1.4),
+      // regen
+      phaseOffset: rand(r, 0, Math.PI * 2),
+      ringJitter: rand(r, -0.3, 0.3),
+    };
+  }
+  function drawAscii(ctx, t, st, pal, frame, fxMode) {
+    const { w, h } = frame;
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, w, h);
 
-    if (st.hasGuides) {
-      ctx.strokeStyle = hexA(pal.fg, 0.4);
-      ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
-      ctx.strokeStyle = hexA(pal.fg, 0.18);
-      ctx.lineWidth = 0.5;
-      for (let i = 0; i < st.ringCount; i++) {
-        const rr = r * (0.2 + i / st.ringCount * 0.75);
-        ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
+    const opts = (frame && frame.userOpts) || {};
+    const cell = Math.max(8, Math.min(40, opts.asciiSpacing || 15));
+    const threshold = Math.max(0, Math.min(1, (opts.asciiThreshold ?? 0.04)));
+    const mode = opts.asciiMode === 'pulse' ? 'pulse' : 'flow';
+    const chars = ASCII_CHARSETS[opts.asciiCharset] || ASCII_CHARSETS.circles;
+
+    const a = getAudioFrame(t, frame);
+    const cols = Math.ceil(w / cell);
+    const rows = Math.ceil(h / cell);
+    const atlas = ensureAtlas(st, 'ascii_' + (opts.asciiCharset || 'circles'), cell - 1, chars, pal.fg);
+    const cw = atlas.charW, ch = atlas.charH;
+
+    const ringFreq = st.ringFreq + st.ringJitter;
+    const time = t * Math.PI * 2;
+    const spin = time * st.spinSpeed;
+
+    // Aspect compensation (we want circles, not ellipses).
+    const aspect = h / w;
+
+    // Mode-specific focal points: FLOW = single centred, PULSE = multi-focal orbiting
+    const centers = [];
+    if (mode === 'pulse') {
+      for (let i = 0; i < st.pulseCenters; i++) {
+        const ang = (i / st.pulseCenters) * Math.PI * 2 + st.twist + spin * 0.4;
+        centers.push({
+          x: 0.5 + Math.cos(ang) * st.pulseOffset,
+          y: 0.5 + Math.sin(ang) * st.pulseOffset,
+        });
       }
-    }
-
-    const phi = (1 + Math.sqrt(5)) / 2;
-    const goldenAngle = Math.PI * 2 / (phi * phi);
-
-    const yRot = t * Math.PI * 2 * st.rotSpeed;
-    const xTilt = st.sphereTilt;
-    const cosY = Math.cos(yRot), sinY = Math.sin(yRot);
-    const cosX = Math.cos(xTilt), sinX = Math.sin(xTilt);
-
-    const pts = new Array(st.N);
-    for (let i = 0; i < st.N; i++) {
-      const yNorm = 1 - 2 * (i + 0.5) / st.N;
-      const yBiased = st.polarBias > 0
-        ? Math.sign(yNorm) * Math.pow(Math.abs(yNorm), 1 + st.polarBias)
-        : yNorm;
-      const radAtY = Math.sqrt(Math.max(0, 1 - yBiased * yBiased));
-      const a = i * goldenAngle;
-      let x = Math.cos(a) * radAtY;
-      let y = yBiased;
-      let z = Math.sin(a) * radAtY;
-      const x2 = x * cosY - z * sinY;
-      const z2 = x * sinY + z * cosY;
-      const y3 = y * cosX - z2 * sinX;
-      const z3 = y * sinX + z2 * cosX;
-      pts[i] = { x: x2, y: y3, z: z3, idx: i };
-    }
-    pts.sort((a, b) => a.z - b.z);
-
-    const posByIdx = new Array(st.N);
-    for (const p of pts) posByIdx[p.idx] = p;
-
-    if (st.parastichy) {
-      ctx.strokeStyle = hexA(pal.fg, 0.28);
-      ctx.lineWidth = 0.5;
-      ctx.beginPath();
-      for (let i = st.parastichy; i < st.N; i++) {
-        const a = posByIdx[i - st.parastichy], b = posByIdx[i];
-        if (a.z + b.z < -0.4) continue;
-        ctx.moveTo(cx + a.x * r, cy + a.y * r);
-        ctx.lineTo(cx + b.x * r, cy + b.y * r);
-      }
-      ctx.stroke();
-
-      // highlighted parastichy (one chain)
-      ctx.strokeStyle = hexA(pal.fg, 0.85);
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      let started = false;
-      for (let i = st.parastichy; i < st.N; i += st.parastichy) {
-        const a = posByIdx[i - st.parastichy], b = posByIdx[i];
-        if (a.z < -0.5) continue;
-        if (!started) { ctx.moveTo(cx + a.x * r, cy + a.y * r); started = true; }
-        ctx.lineTo(cx + b.x * r, cy + b.y * r);
-      }
-      ctx.stroke();
-    }
-
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      const depth = (p.z + 1) / 2;
-      if (depth < 0.05) continue;
-      const dotR = (0.7 + depth * 1.6);
-      const op = (0.3 + depth * 0.7);
-      const px = cx + p.x * r;
-      const py = cy + p.y * r;
-      ctx.fillStyle = hexA(pal.fg, Math.min(1, op));
-      if (st.dotStyle === 'circle' || (st.dotStyle === 'dual' && i % 2 === 0)) {
-        ctx.beginPath(); ctx.arc(px, py, dotR, 0, Math.PI * 2); ctx.fill();
-      } else if (st.dotStyle === 'ring') {
-        ctx.strokeStyle = hexA(pal.fg, op); ctx.lineWidth = 0.8;
-        ctx.beginPath(); ctx.arc(px, py, dotR * 1.4, 0, Math.PI * 2); ctx.stroke();
-      } else if (st.dotStyle === 'square') {
-        ctx.fillRect(px - dotR, py - dotR, dotR * 2, dotR * 2);
-      } else {
-        ctx.strokeStyle = hexA(pal.fg, op); ctx.lineWidth = 0.7;
-        ctx.beginPath(); ctx.arc(px, py, dotR * 1.3, 0, Math.PI * 2); ctx.stroke();
-      }
-    }
-
-    // nucleus
-    ctx.fillStyle = pal.bg; ctx.strokeStyle = pal.fg; ctx.lineWidth = 1.4;
-    ctx.beginPath(); ctx.arc(cx, cy, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = pal.fg;
-    ctx.beginPath(); ctx.arc(cx, cy, 2, 0, Math.PI * 2); ctx.fill();
-
-    if (st.hasCallouts) {
-      ctx.strokeStyle = hexA(pal.fg, 0.5); ctx.lineWidth = 0.8;
-      ctx.beginPath(); ctx.moveTo(cx + r + 12, cy); ctx.lineTo(cx + r + 56, cy); ctx.stroke();
-      ctx.fillStyle = hexA(pal.fg, 0.85);
-      ctx.font = '300 14px "Roboto Mono", monospace';
-      ctx.fillText(`N=${st.N} φ${st.parastichy}`, cx + r + 64, cy + 5);
-    }
-  }
-
-  // ---------- 1. LISSAJOUS (stacked 3D parametric figures) ----------
-  function initLissajous(seed) {
-    const rng = mulberry32(seed);
-    return {
-      rng,
-      figureType: pick(rng, ['lissajous', 'polygon', 'rose', 'superellipse', 'epicycloid']),
-      numLayers: irand(rng, 60, 180),
-      separation: rand(rng, 0.06, 0.22),
-      rotPerLayer: rand(rng, -0.2, 0.2),
-      globalRot: rand(rng, 0, Math.PI * 2),
-      lissA: irand(rng, 1, 6),
-      lissB: irand(rng, 1, 6),
-      lissPhase: rand(rng, 0, Math.PI * 2),
-      polyVerts: irand(rng, 3, 11),
-      roseN: irand(rng, 2, 8),
-      roseD: irand(rng, 1, 4),
-      seScale: rand(rng, 1.2, 6),
-      epiK: irand(rng, 2, 8),
-      epiR: rand(rng, 0.2, 0.6),
-      breatheRate: rand(rng, 0.2, 1.0),
-      dirMode: rng() < 0.5 ? 'oscillate' : 'continuous',
-      hasAxis: rng() < 0.5,
-    };
-  }
-  function drawParametricFigure(ctx, st, r) {
-    ctx.beginPath();
-    const samples = 220;
-    if (st.figureType === 'lissajous') {
-      for (let i = 0; i <= samples; i++) {
-        const tt = i / samples * Math.PI * 2;
-        const x = Math.sin(st.lissA * tt + st.lissPhase) * r;
-        const y = Math.sin(st.lissB * tt) * r;
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-    } else if (st.figureType === 'polygon') {
-      for (let i = 0; i <= st.polyVerts; i++) {
-        const a = i / st.polyVerts * Math.PI * 2;
-        const x = Math.cos(a) * r, y = Math.sin(a) * r;
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-    } else if (st.figureType === 'rose') {
-      const k = st.roseN / st.roseD;
-      const total = samples * st.roseD;
-      for (let i = 0; i <= total; i++) {
-        const tt = i / samples * Math.PI * 2;
-        const rr = Math.cos(k * tt) * r;
-        const x = Math.cos(tt) * rr, y = Math.sin(tt) * rr;
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-    } else if (st.figureType === 'superellipse') {
-      const n = st.seScale;
-      for (let i = 0; i <= samples; i++) {
-        const tt = i / samples * Math.PI * 2;
-        const ct = Math.cos(tt), s = Math.sin(tt);
-        const x = Math.sign(ct) * Math.pow(Math.abs(ct), 2 / n) * r;
-        const y = Math.sign(s) * Math.pow(Math.abs(s), 2 / n) * r;
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-    } else { // epicycloid
-      const Rr = r * st.epiR;
-      for (let i = 0; i <= samples * 2; i++) {
-        const tt = i / samples * Math.PI * 2;
-        const x = (r - Rr) * Math.cos(tt) + Rr * Math.cos((r - Rr) / Rr * tt);
-        const y = (r - Rr) * Math.sin(tt) - Rr * Math.sin((r - Rr) / Rr * tt);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-    }
-    ctx.stroke();
-  }
-  function drawLissajous(ctx, t, st, pal, frame) {
-    const { w, h, cx, cy } = frame;
-    ctx.fillStyle = pal.bg;
-    ctx.fillRect(0, 0, w, h);
-
-    const figureRadius = Math.min(w, h) * 0.28;
-    const sep = figureRadius * st.separation;
-
-    let phaseT;
-    if (st.dirMode === 'oscillate') {
-      phaseT = (Math.sin(t * Math.PI * 2) * 0.5 + 0.5) * st.numLayers * sep;
     } else {
-      phaseT = (t * st.numLayers * sep) % (st.numLayers * sep);
+      centers.push({ x: 0.5, y: 0.5 });
+    }
+    // Pulse beat scalar: stronger heartbeat-style modulation when in pulse mode
+    const pulseBeat = mode === 'pulse'
+      ? (1 + Math.sin(time * Math.PI * 2 * st.pulseRate) * 0.18 + a.rms * 0.45)
+      : 1;
+
+    // Build a low-res region energy grid: each cell pulls a different FFT bin.
+    // This gives independent brightness per region — no single global pulse.
+    const bN = st.bandRegions;
+    const region = new Float32Array(bN * bN);
+    for (let by = 0; by < bN; by++) {
+      for (let bx = 0; bx < bN; bx++) {
+        const idx = by * bN + bx;
+        const seedHash = ((bx * 73856093) ^ (by * 19349663)) >>> 0;
+        const fftBin = (seedHash + Math.floor(time * 0.7)) % a.fft.length;
+        region[idx] = a.fft[fftBin] / 255;
+      }
+    }
+    function regionAt(px, py) {
+      // Bilinear interpolation across the band grid for smooth edges
+      const fx = Math.min(bN - 1.0001, Math.max(0, px * bN - 0.5));
+      const fy = Math.min(bN - 1.0001, Math.max(0, py * bN - 0.5));
+      const ix = fx | 0, iy = fy | 0;
+      const tx = fx - ix, ty = fy - iy;
+      const a00 = region[iy * bN + ix];
+      const a10 = region[iy * bN + ix + 1];
+      const a01 = region[(iy + 1) * bN + ix];
+      const a11 = region[(iy + 1) * bN + ix + 1];
+      return a00 * (1 - tx) * (1 - ty) + a10 * tx * (1 - ty) + a01 * (1 - tx) * ty + a11 * tx * ty;
     }
 
-    const gRot = st.globalRot + t * Math.PI * 2 * 0.05;
+    // Moving spotlights: add brightness to the regions they pass through.
+    const spots = [];
+    for (let i = 0; i < st.spotCount; i++) {
+      const baseA = (i / st.spotCount) * Math.PI * 2 + st.phaseOffset;
+      spots.push({
+        x: 0.5 + Math.cos(time * st.spotSpeedA + baseA) * (0.32 + i * 0.04),
+        y: 0.5 + Math.sin(time * st.spotSpeedB + baseA * 1.13) * (0.30 + i * 0.05),
+      });
+    }
+    const spotRSq = st.spotRadius * st.spotRadius;
 
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(gRot);
+    for (let cy = 0; cy < rows; cy++) {
+      for (let cx = 0; cx < cols; cx++) {
+        const px = (cx + 0.5) / cols;
+        const py = (cy + 0.5) / rows;
 
-    for (let i = st.numLayers - 1; i >= 0; i--) {
-      const z = -sep * i + phaseT;
-      const persp = 1 / (1 + Math.abs(z) * 0.0064);
-      const fadePct = 0.6;
-      const fadeStart = Math.floor(st.numLayers * fadePct);
-      const op = i < fadeStart ? 1 : Math.max(0.05, 1 - (i - fadeStart) / (st.numLayers - fadeStart));
-      const layerRot = i * st.rotPerLayer;
+        // Concentric/spiral wave summed across mode-specific centres
+        let v = 0;
+        let minR = 1;
+        for (const c of centers) {
+          const dx = px - c.x;
+          const dy = (py - c.y) * aspect;
+          const r = Math.sqrt(dx * dx + dy * dy);
+          if (r < minR) minR = r;
+          const angle = Math.atan2(dy, dx);
+          const phase = r * ringFreq * Math.PI * 2 + angle * st.spiral - spin * 1.4 + st.phaseOffset;
+          v += Math.cos(phase) * (1 - Math.min(1, r / 0.65));
+        }
+        v /= centers.length;
+        const r = minR; // distance to nearest focus, used for falloff
+
+        const regionVal = regionAt(px, py);
+
+        let spotV = 0;
+        for (const sp of spots) {
+          const sdx = px - sp.x;
+          const sdy = (py - sp.y) * aspect;
+          const sd = sdx * sdx + sdy * sdy;
+          if (sd < spotRSq) {
+            spotV = Math.max(spotV, (1 - sd / spotRSq));
+          }
+        }
+
+        let intensity = (v * 0.5 + 0.5) * (1 - st.depthAmt) + st.depthAmt * (1 - r * 1.4);
+        intensity += regionVal * st.bandAmt;
+        intensity += spotV * st.spotStrength;
+        intensity += a.rms * st.audioBoost * 0.4;
+        intensity *= Math.max(0, 1 - r * 0.55);
+        intensity *= pulseBeat; // PULSE mode — visible beat
+
+        if (fxMode === 'noise') {
+          const n = (Math.sin(cx * 13.13 + cy * 7.71 + time * 5) * 0.5 + 0.5);
+          intensity = intensity * 0.6 + n * regionVal * 0.7;
+        }
+
+        intensity = Math.max(0, Math.min(1, intensity));
+        if (intensity < threshold) continue;
+        const ci = Math.min(chars.length - 1, Math.floor(intensity * chars.length));
+        if (ci <= 0) continue;
+        ctx.drawImage(
+          atlas.canvas,
+          ci * cw, 0, cw, ch,
+          cx * cell + (cell - cw) / 2,
+          cy * cell + (cell - ch) / 2,
+          cw, ch
+        );
+      }
+    }
+  }
+
+  // =========================================================
+  // 1. WAVE — Waveform circle with offset rotating layers
+  //    Outer ring uses lyrics or title.
+  // =========================================================
+  function initWave(songSeed, regenSeed) {
+    const { song: s, regen: r } = makeSeeds(songSeed, regenSeed);
+    return {
+      layers: irand(s, 2, 4),
+      raysPerLayer: irand(s, 220, 420),
+      innerR: rand(s, 0.18, 0.30),
+      outerR: rand(s, 0.55, 0.78),
+      thicknessBase: rand(s, 1.0, 2.4),
+      offsetMode: pick(s, ['orbit', 'drift', 'still']),
+      offsetAmt: rand(s, 0.02, 0.10),
+      spinSpeed: rand(s, 0.2, 0.85) * (s() < 0.5 ? -1 : 1),
+      layerSpinDelta: rand(s, 0.15, 0.6),
+      style: pick(s, ['lines', 'dots', 'mixed']),
+      hasInnerDot: s() < 0.7,
+      // regen
+      phase: rand(r, 0, Math.PI * 2),
+      sample: rand(r, 0, 1),
+    };
+  }
+  function drawWave(ctx, t, st, pal, frame, fxMode) {
+    const { w, h, cx, cy } = frame;
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, w, h);
+    const a = getAudioFrame(t, frame);
+    const R = Math.min(w, h) * 0.5;
+    const innerR = R * st.innerR;
+    const outerR = R * st.outerR;
+    const time = t * Math.PI * 2;
+
+    for (let L = 0; L < st.layers; L++) {
       ctx.save();
-      ctx.scale(persp, persp);
-      ctx.rotate(layerRot);
-      const breathe = 1 + 0.04 * Math.sin(t * Math.PI * 2 * st.breatheRate + i * 0.1);
-      ctx.strokeStyle = hexA(pal.fg, op * 0.85);
-      ctx.lineWidth = 0.9;
-      ctx.lineJoin = 'round';
-      drawParametricFigure(ctx, st, figureRadius * breathe);
+      const layerSpin = time * st.spinSpeed * (1 + L * st.layerSpinDelta * 0.6);
+      let ox = 0, oy = 0;
+      if (st.offsetMode === 'orbit') {
+        ox = Math.cos(time * 0.7 + L) * R * st.offsetAmt;
+        oy = Math.sin(time * 0.7 + L) * R * st.offsetAmt;
+      } else if (st.offsetMode === 'drift') {
+        ox = Math.cos(layerSpin * 0.4 + L * 1.7) * R * st.offsetAmt;
+        oy = Math.sin(layerSpin * 0.5 + L * 0.9) * R * st.offsetAmt;
+      }
+      ctx.translate(cx + ox, cy + oy);
+      ctx.rotate(layerSpin + st.phase + L * 0.7);
+
+      const rays = st.raysPerLayer;
+      const ampScale = (1 - L * 0.16);
+
+      // Sample audio waveform / FFT around the ring
+      const useFft = (L % 2 === 1);
+      const lineW = st.thicknessBase * ampScale * (1 + a.rms * 1.2);
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = hexA(pal.fg, 0.85 - L * 0.12);
+      ctx.fillStyle = hexA(pal.fg, 0.9 - L * 0.12);
+      ctx.lineWidth = lineW;
+
+      // WAVE renders only as dots/noise — the line variant has been retired.
+      const useDots = true;
+      const layerInner = innerR * (0.9 - L * 0.04);
+      const layerOuter = outerR * (1 - L * 0.16);
+      const baseRange = layerOuter - layerInner;
+
+      if (useDots) {
+        for (let i = 0; i < rays; i++) {
+          const ang = (i / rays) * Math.PI * 2;
+          let amp;
+          if (useFft) {
+            const bin = Math.floor((i / rays) * a.fft.length * 0.7);
+            amp = a.fft[Math.min(a.fft.length - 1, bin)] / 255;
+          } else {
+            const idx = Math.floor((i / rays) * a.wave.length);
+            amp = Math.abs(a.wave[idx % a.wave.length] - 128) / 128;
+          }
+          const r = layerInner + amp * baseRange;
+          const x = Math.cos(ang) * r, y = Math.sin(ang) * r;
+          const dotR = 1.2 + amp * 1.8;
+          ctx.beginPath();
+          ctx.arc(x, y, dotR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        ctx.beginPath();
+        for (let i = 0; i < rays; i++) {
+          const ang = (i / rays) * Math.PI * 2;
+          let amp;
+          if (useFft) {
+            const bin = Math.floor((i / rays) * a.fft.length * 0.7);
+            amp = a.fft[Math.min(a.fft.length - 1, bin)] / 255;
+          } else {
+            const idx = Math.floor((i / rays) * a.wave.length);
+            amp = Math.abs(a.wave[idx % a.wave.length] - 128) / 128;
+          }
+          const r1 = layerInner;
+          const r2 = layerInner + amp * baseRange;
+          ctx.moveTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+          ctx.lineTo(Math.cos(ang) * r2, Math.sin(ang) * r2);
+        }
+        ctx.stroke();
+      }
       ctx.restore();
     }
-    ctx.restore();
 
-    if (st.hasAxis) {
-      ctx.strokeStyle = hexA(pal.fg, 0.15); ctx.lineWidth = 0.5;
+    // Inner core circle
+    if (st.hasInnerDot) {
+      ctx.fillStyle = pal.bg;
+      ctx.strokeStyle = pal.fg;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(cx, 0); ctx.lineTo(cx, h);
-      ctx.moveTo(0, cy); ctx.lineTo(w, cy);
+      ctx.arc(cx, cy, innerR * 0.55, 0, Math.PI * 2);
+      ctx.fill();
       ctx.stroke();
     }
-    ctx.fillStyle = hexA(pal.fg, 0.7);
-    ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, Math.PI * 2); ctx.fill();
+
   }
 
-  // ---------- 2. FLOW (Chladni / cymatic field — particles or contours) ----------
-  function initFlow(seed) {
-    const rng = mulberry32(seed);
+  // =========================================================
+  // 2. FLOW (Chladni / cymatic field)  — kept from previous build
+  // =========================================================
+  function initFlow(songSeed, regenSeed) {
+    const rng = mulberry32(((songSeed >>> 0) ^ (regenSeed >>> 0)) || 1);
     const modes = [];
     const modeCount = irand(rng, 3, 6);
     for (let i = 0; i < modeCount; i++) {
@@ -291,7 +414,6 @@ window.OnlyNoiseGenerators = (function () {
       rng, modes,
       res: irand(rng, 80, 140),
       morphRate: rand(rng, 0.4, 1.4),
-      dotMode: rng() < 0.45 ? 'particles' : 'contour',
       particleCount: irand(rng, 6000, 14000),
       lineWidth: rand(rng, 0.6, 1.4),
       hasFrame: rng() < 0.85,
@@ -303,13 +425,15 @@ window.OnlyNoiseGenerators = (function () {
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, w, h);
 
-    const size = Math.min(w, h) * 0.86;
-    const half = size / 2;
-    const x0 = cx - half, y0 = cy - half;
+    // Fill the full canvas — pattern is rendered at canvas aspect so it
+    // covers all of 1080×1920 with no top/bottom black bars.
+    const sizeX = w;
+    const sizeY = h;
+    const x0 = 0, y0 = 0;
 
     if (st.hasFrame) {
       ctx.strokeStyle = hexA(pal.fg, 0.4); ctx.lineWidth = 1;
-      ctx.strokeRect(x0, y0, size, size);
+      ctx.strokeRect(x0 + 8, y0 + 8, sizeX - 16, sizeY - 16);
     }
 
     const morphT = t * st.morphRate * st.modes.length;
@@ -323,13 +447,7 @@ window.OnlyNoiseGenerators = (function () {
     const m = A.m * (1 - ls) + B.m * ls;
     const sign = (1 - ls) * A.sign + ls * B.sign;
 
-    // Mode is dictated explicitly by the FX toggle: 'noise' forces the
-    // particle-stipple rendering, 'line' forces the smooth contour. The
-    // initFlow random `st.dotMode` is no longer used to decide.
     if (mode === 'noise') {
-      // Boosted visibility vs. the prior "sometimes appears" particles look:
-      // ~2× particle count, ~1.6× dot size, near-full opacity, slightly
-      // wider band so the contour reads as a thick noise stripe.
       ctx.fillStyle = hexA(pal.fg, 0.95);
       const rng = mulberry32((st.rng() * 0xfffffff) | 0);
       const particleCount = 26000;
@@ -341,17 +459,20 @@ window.OnlyNoiseGenerators = (function () {
         const fx = Math.cos(n * Math.PI * px) * Math.cos(m * Math.PI * py)
                  + sign * Math.cos(m * Math.PI * px) * Math.cos(n * Math.PI * py);
         if (Math.abs(fx) < band) {
-          ctx.fillRect(x0 + px * size, y0 + py * size, dotSize, dotSize);
+          ctx.fillRect(x0 + px * sizeX, y0 + py * sizeY, dotSize, dotSize);
         }
       }
     } else {
-      const res = st.res;
-      const cell = size / res;
-      const field = new Float32Array((res + 1) * (res + 1));
-      for (let j = 0; j <= res; j++) {
-        for (let i = 0; i <= res; i++) {
-          const px = i / res, py = j / res;
-          field[j * (res + 1) + i] =
+      // Resolution scaled to match canvas aspect so cells aren't visibly stretched.
+      const resX = st.res;
+      const resY = Math.round(st.res * (sizeY / sizeX));
+      const cellW = sizeX / resX;
+      const cellH = sizeY / resY;
+      const field = new Float32Array((resX + 1) * (resY + 1));
+      for (let j = 0; j <= resY; j++) {
+        for (let i = 0; i <= resX; i++) {
+          const px = i / resX, py = j / resY;
+          field[j * (resX + 1) + i] =
             Math.cos(n * Math.PI * px) * Math.cos(m * Math.PI * py)
           + sign * Math.cos(m * Math.PI * px) * Math.cos(n * Math.PI * py);
         }
@@ -360,9 +481,9 @@ window.OnlyNoiseGenerators = (function () {
       ctx.lineWidth = st.lineWidth;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      const get = (i, j) => field[j * (res + 1) + i];
-      for (let j = 0; j < res; j++) {
-        for (let i = 0; i < res; i++) {
+      const get = (i, j) => field[j * (resX + 1) + i];
+      for (let j = 0; j < resY; j++) {
+        for (let i = 0; i < resX; i++) {
           const tl = get(i, j), tr = get(i + 1, j), br = get(i + 1, j + 1), bl = get(i, j + 1);
           const ex = [];
           if ((tl < 0) !== (tr < 0)) { const T = tl / (tl - tr); ex.push([i + T, j]); }
@@ -370,13 +491,13 @@ window.OnlyNoiseGenerators = (function () {
           if ((bl < 0) !== (br < 0)) { const T = bl / (bl - br); ex.push([i + T, j + 1]); }
           if ((tl < 0) !== (bl < 0)) { const T = tl / (tl - bl); ex.push([i, j + T]); }
           if (ex.length === 2) {
-            ctx.moveTo(x0 + ex[0][0] * cell, y0 + ex[0][1] * cell);
-            ctx.lineTo(x0 + ex[1][0] * cell, y0 + ex[1][1] * cell);
+            ctx.moveTo(x0 + ex[0][0] * cellW, y0 + ex[0][1] * cellH);
+            ctx.lineTo(x0 + ex[1][0] * cellW, y0 + ex[1][1] * cellH);
           } else if (ex.length === 4) {
-            ctx.moveTo(x0 + ex[0][0] * cell, y0 + ex[0][1] * cell);
-            ctx.lineTo(x0 + ex[1][0] * cell, y0 + ex[1][1] * cell);
-            ctx.moveTo(x0 + ex[2][0] * cell, y0 + ex[2][1] * cell);
-            ctx.lineTo(x0 + ex[3][0] * cell, y0 + ex[3][1] * cell);
+            ctx.moveTo(x0 + ex[0][0] * cellW, y0 + ex[0][1] * cellH);
+            ctx.lineTo(x0 + ex[1][0] * cellW, y0 + ex[1][1] * cellH);
+            ctx.moveTo(x0 + ex[2][0] * cellW, y0 + ex[2][1] * cellH);
+            ctx.lineTo(x0 + ex[3][0] * cellW, y0 + ex[3][1] * cellH);
           }
         }
       }
@@ -387,324 +508,230 @@ window.OnlyNoiseGenerators = (function () {
       ctx.fillStyle = hexA(pal.fg, 0.55);
       ctx.font = '300 14px "Roboto Mono", monospace';
       ctx.textAlign = 'right';
-      ctx.fillText(`MODE n=${A.n}/${B.n}  m=${A.m}/${B.m}`, x0 + size - 8, y0 + 18);
+      ctx.fillText(`MODE n=${A.n}/${B.n}  m=${A.m}/${B.m}`, x0 + sizeX - 16, y0 + 24);
       ctx.textAlign = 'left';
     }
   }
 
-  // ---------- 3. TRUCHET (mixed tile grid) ----------
-  function initTruchet(seed) {
-    const rng = mulberry32(seed);
-    const palette = ['arcs'];
-    if (rng() < 0.85) palette.push('rings');
-    if (rng() < 0.7)  palette.push('nested-sq');
-    if (rng() < 0.5)  palette.push('diag');
-    if (rng() < 0.5)  palette.push('half-disk');
-    if (rng() < 0.4)  palette.push('diamond');
-    if (rng() < 0.4)  palette.push('plus');
-    const n = irand(rng, 8, 22);
-    const cells = [];
-    for (let i = 0; i < n * n; i++) {
-      cells.push({
-        type: pick(rng, palette),
-        variant: irand(rng, 0, 3),
-        rings: irand(rng, 2, 6),
-        weight: rng() > 0.55,
-      });
+
+  // =========================================================
+  // 4. VECTOR — polyhedron skeleton blended with random points.
+  //    DENSITY    — point count + bonus cross-edges (sparse → dense)
+  //    RANDOMNESS — 0 = clean recognisable polyhedron, 1 = chaotic
+  //                 hub-and-spoke point cloud
+  //    Audio reactivity adds/removes edges per band; no scale pulse.
+  // =========================================================
+  const VECTOR_POLYS = (() => {
+    const phi = (1 + Math.sqrt(5)) / 2;
+    function norm(v) {
+      const L = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) || 1;
+      return [v[0] / L, v[1] / L, v[2] / L];
     }
-    return { rng, n, cells, palette, pulseRate: rand(rng, 0.3, 0.9), hasMargin: rng() < 0.7, ringDensity: rand(rng, 2, 5) };
-  }
-  function drawTruchetCell(ctx, x, y, s, type, variant, rings, ringDensity) {
-    const r = s / 2, cx = x + r, cy = y + r;
-    if (type === 'arcs') {
-      if (variant === 0) {
-        ctx.moveTo(x, y + r); ctx.arc(x, y, r, Math.PI / 2, 0, true);
-        ctx.moveTo(x + s, y + r); ctx.arc(x + s, y + s, r, -Math.PI / 2, Math.PI, true);
-      } else if (variant === 1) {
-        ctx.moveTo(x + r, y); ctx.arc(x + s, y, r, Math.PI, Math.PI / 2, true);
-        ctx.moveTo(x + r, y + s); ctx.arc(x, y + s, r, 0, -Math.PI / 2, true);
-      } else if (variant === 2) {
-        ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, Math.PI / 2, false);
-        ctx.moveTo(x + s, y + r); ctx.arc(x + s, y + s, r, -Math.PI / 2, Math.PI, false);
-      } else {
-        ctx.moveTo(x, y + r); ctx.arc(x, y + s, r, -Math.PI / 2, 0, false);
-        ctx.moveTo(x + r, y); ctx.arc(x + s, y, r, Math.PI, Math.PI / 2, true);
-      }
-    } else if (type === 'rings') {
-      const corner = variant;
-      const ax = corner === 0 || corner === 3 ? x : x + s;
-      const ay = corner === 0 || corner === 1 ? y : y + s;
-      const sa = [0, Math.PI / 2, Math.PI, -Math.PI / 2][corner];
-      const ea = [Math.PI / 2, Math.PI, -Math.PI / 2, 0][corner];
-      for (let i = 1; i <= rings; i++) {
-        const rr = (i / rings) * s * 0.95;
-        ctx.moveTo(ax + Math.cos(sa) * rr, ay + Math.sin(sa) * rr);
-        ctx.arc(ax, ay, rr, sa, ea, false);
-      }
-    } else if (type === 'nested-sq') {
-      for (let i = 1; i <= rings; i++) {
-        const ss = (i / rings) * s * 0.85;
-        ctx.moveTo(cx - ss / 2, cy - ss / 2);
-        ctx.lineTo(cx + ss / 2, cy - ss / 2);
-        ctx.lineTo(cx + ss / 2, cy + ss / 2);
-        ctx.lineTo(cx - ss / 2, cy + ss / 2);
-        ctx.lineTo(cx - ss / 2, cy - ss / 2);
-      }
-    } else if (type === 'diag') {
-      const lines = Math.max(2, Math.floor(ringDensity));
-      if (variant % 2 === 0) {
-        for (let i = 0; i <= lines; i++) {
-          const tt = i / lines;
-          ctx.moveTo(x, y + tt * s); ctx.lineTo(x + (1 - tt) * s, y + s);
-        }
-      } else {
-        for (let i = 0; i <= lines; i++) {
-          const tt = i / lines;
-          ctx.moveTo(x + tt * s, y); ctx.lineTo(x + s, y + (1 - tt) * s);
+    function uniqEdges(faces) {
+      const set = new Set();
+      const out = [];
+      const k = (a, b) => a < b ? `${a}_${b}` : `${b}_${a}`;
+      for (const [a, b, c] of faces) {
+        for (const [x, y] of [[a, b], [b, c], [c, a]]) {
+          const ek = k(x, y);
+          if (!set.has(ek)) { set.add(ek); out.push([x, y]); }
         }
       }
-    } else if (type === 'half-disk') {
-      const sa = [Math.PI, -Math.PI / 2, 0, Math.PI / 2][variant];
-      const ea = [0, Math.PI / 2, Math.PI, -Math.PI / 2][variant];
-      ctx.moveTo(cx + Math.cos(sa) * r, cy + Math.sin(sa) * r);
-      ctx.arc(cx, cy, r, sa, ea, false);
-    } else if (type === 'diamond') {
-      for (let i = 1; i <= rings; i++) {
-        const ss = (i / rings) * s * 0.85;
-        ctx.moveTo(cx, cy - ss / 2);
-        ctx.lineTo(cx + ss / 2, cy);
-        ctx.lineTo(cx, cy + ss / 2);
-        ctx.lineTo(cx - ss / 2, cy);
-        ctx.lineTo(cx, cy - ss / 2);
-      }
-    } else if (type === 'plus') {
-      ctx.moveTo(cx, y); ctx.lineTo(cx, y + s);
-      ctx.moveTo(x, cy); ctx.lineTo(x + s, cy);
-      if (variant > 1) {
-        ctx.moveTo(cx + r * 0.4, cy);
-        ctx.arc(cx, cy, r * 0.4, 0, Math.PI * 2);
-      }
-    }
-  }
-  function drawTruchet(ctx, t, st, pal, frame) {
-    const { w, h, cx, cy } = frame;
-    ctx.fillStyle = pal.bg;
-    ctx.fillRect(0, 0, w, h);
-
-    const size = Math.min(w, h) * 0.86;
-    const half = size / 2;
-    const x0 = cx - half, y0 = cy - half;
-    const ts = size / st.n;
-
-    if (st.hasMargin) {
-      ctx.strokeStyle = hexA(pal.fg, 0.5); ctx.lineWidth = 1;
-      ctx.strokeRect(x0, y0, size, size);
-    }
-    const pulseT = (t * st.pulseRate * 8) % 2;
-
-    for (const heavy of [false, true]) {
-      ctx.beginPath();
-      for (let row = 0; row < st.n; row++) {
-        for (let col = 0; col < st.n; col++) {
-          const cell = st.cells[row * st.n + col];
-          if (cell.weight !== heavy) continue;
-          const tx = x0 + col * ts;
-          const ty = y0 + row * ts;
-          const dx = (col + 0.5) / st.n - 0.5;
-          const dy = (row + 0.5) / st.n - 0.5;
-          const dist = Math.sqrt(dx * dx + dy * dy) * 2;
-          const flipPhase = (pulseT + dist * 1.2) % 2;
-          const flipNow = flipPhase < 0.18 ? 1 : 0;
-          const variant = (cell.variant + flipNow) % 4;
-          drawTruchetCell(ctx, tx, ty, ts, cell.type, variant, cell.rings, st.ringDensity);
-        }
-      }
-      ctx.strokeStyle = heavy ? hexA(pal.fg, 0.95) : hexA(pal.fg, 0.4);
-      ctx.lineWidth = heavy ? 1.4 : 0.6;
-      ctx.lineCap = 'round';
-      ctx.stroke();
-    }
-  }
-
-  // ---------- 4. ORB (3D wireframe sphere with much more variation) ----------
-  function initOrb(seed) {
-    const rng = mulberry32(seed);
-    const orbits = [];
-    const count = irand(rng, 8, 18);
-    for (let i = 0; i < count; i++) {
-      orbits.push({
-        tilt: rand(rng, 0, Math.PI),
-        roll: rand(rng, 0, Math.PI),
-        squash: rand(rng, 0.3, 1),
-      });
+      return out;
     }
     return {
-      rng, orbits,
-      labelTop: irand(rng, 50, 250),
-      labelMid: irand(rng, 50, 200),
-      labelBot: irand(rng, 50, 250),
-      angleHL: rand(rng, 0, Math.PI * 2),
-      degree: irand(rng, 12, 88),
-      hasGrid: rng() < 0.6,
-      hasHighlight: rng() < 0.85,
-      spinDir: rng() < 0.5 ? 1 : -1,
+      cube: {
+        verts: [
+          [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+          [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
+        ],
+        edges: [
+          [0, 1], [1, 2], [2, 3], [3, 0],
+          [4, 5], [5, 6], [6, 7], [7, 4],
+          [0, 4], [1, 5], [2, 6], [3, 7],
+        ],
+      },
+      octahedron: {
+        verts: [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]],
+        edges: [
+          [0, 2], [0, 3], [0, 4], [0, 5],
+          [1, 2], [1, 3], [1, 4], [1, 5],
+          [2, 4], [2, 5], [3, 4], [3, 5],
+        ],
+      },
+      icosahedron: {
+        verts: [
+          [-1, phi, 0], [1, phi, 0], [-1, -phi, 0], [1, -phi, 0],
+          [0, -1, phi], [0, 1, phi], [0, -1, -phi], [0, 1, -phi],
+          [phi, 0, -1], [phi, 0, 1], [-phi, 0, -1], [-phi, 0, 1],
+        ].map(norm),
+        edges: uniqEdges([
+          [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+          [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+          [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+          [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+        ]),
+      },
     };
-  }
-  function drawOrb(ctx, t, st, pal, frame) {
-    const { w, h, cx, cy } = frame;
-    ctx.fillStyle = pal.bg;
-    ctx.fillRect(0, 0, w, h);
-    const R = Math.min(w, h) * 0.32;
-    const rot = t * Math.PI * 2 * st.spinDir;
+  })();
+  function initVector(songSeed, regenSeed, opts) {
+    const { song: s, regen: r } = makeSeeds(songSeed, regenSeed);
+    const density = (opts && typeof opts.vectorDensity === 'number') ? opts.vectorDensity : 0.5;
+    const randomness = (opts && typeof opts.vectorRandomness === 'number') ? opts.vectorRandomness : 0.6;
 
-    if (st.hasGrid) {
-      ctx.strokeStyle = hexA(pal.fg, 0.18); ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(cx - R, cy - R); ctx.lineTo(w * 0.92, cy - R);
-      ctx.moveTo(cx - R, cy);     ctx.lineTo(w * 0.92, cy);
-      ctx.moveTo(cx - R, cy + R); ctx.lineTo(w * 0.92, cy + R);
-      ctx.stroke();
-    }
+    const polyKey = pick(s, ['cube', 'octahedron', 'icosahedron']);
+    const poly = VECTOR_POLYS[polyKey];
+    const skelN = poly.verts.length;
+    const extraN = Math.floor(density * 26);
+    const N = skelN + extraN;
 
-    ctx.strokeStyle = pal.fg;
-    ctx.lineWidth = 1.4;
-    for (const o of st.orbits) {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(o.roll + rot * 0.5);
-      ctx.beginPath();
-      const segs = 220;
-      for (let s = 0; s <= segs; s++) {
-        const a = (s / segs) * Math.PI * 2;
-        const x3 = Math.cos(a) * R;
-        const y3 = Math.sin(a) * R * o.squash;
-        const ct2 = Math.cos(o.tilt + rot * 0.2);
-        if (s === 0) ctx.moveTo(x3, y3 * ct2); else ctx.lineTo(x3, y3 * ct2);
-      }
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    if (st.hasHighlight) {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(st.angleHL + rot * 1.6);
-      ctx.strokeStyle = pal.fg;
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      const segs = 240;
-      for (let s = 0; s <= segs; s++) {
-        const a = (s / segs) * Math.PI * 2;
-        const x3 = Math.cos(a) * R;
-        const y3 = Math.sin(a) * R * 0.32;
-        if (s === 0) ctx.moveTo(x3, y3); else ctx.lineTo(x3, y3);
-      }
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    ctx.fillStyle = pal.bg;
-    ctx.beginPath(); ctx.arc(cx, cy, R * 0.18, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = pal.fg; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.arc(cx, cy, R * 0.18, 0, Math.PI * 2); ctx.stroke();
-
-    ctx.fillStyle = pal.fg;
-    ctx.font = '300 22px "Roboto Mono", monospace';
-    ctx.fillText(`${st.labelTop}kj`, cx + R + 30, cy - R + 6);
-    ctx.fillText(`${st.labelMid}kj`, cx + R + 30, cy + 6);
-    ctx.fillText(`${st.labelBot}kj`, cx + R + 30, cy + R + 6);
-    ctx.fillText(`${st.degree}°`, cx + R + 30, cy - R * 0.4);
-  }
-
-  // ---------- 5. VECTOR (3D constellation with wide variation) ----------
-  function initVector(seed) {
-    const rng = mulberry32(seed);
-    const N = irand(rng, 60, 140);
+    // Skeleton points: lerp between exact polyhedron position and a random
+    // unit-sphere position. randomness=0 keeps the recognisable polyhedron.
     const points = [];
-    for (let i = 0; i < N; i++) {
+    for (let i = 0; i < skelN; i++) {
+      const v = poly.verts[i];
+      let rx = rand(s, -1, 1), ry = rand(s, -1, 1), rz = rand(s, -1, 1);
+      const L = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;
+      rx /= L; ry /= L; rz /= L;
+      const inv = 1 - randomness;
       points.push({
-        x: rand(rng, -1, 1),
-        y: rand(rng, -1, 1),
-        z: rand(rng, -1, 1),
-        kind: rng() < 0.18 ? 'arrow' : (rng() < 0.4 ? 'x' : 'dot'),
-        label: rng() < 0.22 ? `${irand(rng, 100, 9999)}` : null,
+        x: v[0] * inv + rx * randomness,
+        y: v[1] * inv + ry * randomness,
+        z: v[2] * inv + rz * randomness,
       });
     }
-    const edges = [];
-    const edgeCount = irand(rng, 30, 100);
-    for (let i = 0; i < edgeCount; i++) {
-      edges.push([irand(rng, 0, N - 1), irand(rng, 0, N - 1)]);
+    // Extra random points (added by DENSITY)
+    for (let i = 0; i < extraN; i++) {
+      points.push({ x: rand(s, -1, 1), y: rand(s, -1, 1), z: rand(s, -1, 1) });
     }
-    return { rng, points, edges, hasArc: rng() < 0.7, spinSpeed: rand(rng, 0.5, 1.5) };
+
+    const edges = [];
+    const seen = new Set();
+    const ekey = (a, b) => a < b ? `${a}_${b}` : `${b}_${a}`;
+    function addEdge(a, b) {
+      if (a === b) return;
+      const k = ekey(a, b);
+      if (seen.has(k)) return;
+      seen.add(k); edges.push([a, b]);
+    }
+
+    // 1) Polyhedron edges — kept proportionally to (1 - randomness).
+    for (const [a, b] of poly.edges) {
+      if (s() < (1 - randomness * 0.85)) addEdge(a, b);
+    }
+
+    // 2) Hub edges — count grows with randomness so chaos comes from here.
+    const hubCount = Math.max(1, Math.floor(1 + randomness * 3));
+    const hubs = new Set();
+    let hubAttempts = 0;
+    while (hubs.size < hubCount && hubAttempts < hubCount * 4) {
+      hubs.add(irand(s, 0, N - 1));
+      hubAttempts++;
+    }
+    for (const h of hubs) {
+      const cnt = Math.max(2, Math.floor(2 + randomness * 6 + density * 3));
+      for (let i = 0; i < cnt; i++) addEdge(h, irand(s, 0, N - 1));
+    }
+
+    // 3) Density-driven cross-connections — more density = more clutter.
+    const bonus = Math.floor(density * 14);
+    for (let i = 0; i < bonus; i++) addEdge(irand(s, 0, N - 1), irand(s, 0, N - 1));
+
+    return {
+      polyKey, points, edges,
+      hubs: Array.from(hubs),
+      spinSpeed: rand(s, 0.20, 0.70) * (s() < 0.5 ? -1 : 1),
+      tilt: rand(s, 0.15, 0.55),
+      labelEvery: irand(s, 2, 5),
+      zoom: rand(s, 0.72, 1.05),
+      // regen
+      phase: rand(r, 0, Math.PI * 2),
+      sizeJitter: rand(r, 0.95, 1.05),
+    };
   }
-  function drawVector(ctx, t, st, pal, frame) {
+  function drawVector(ctx, t, st, pal, frame, fxMode) {
     const { w, h, cx, cy } = frame;
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, w, h);
-    const ang = t * Math.PI * 2 * st.spinSpeed;
+    const a = getAudioFrame(t, frame);
+    const ang = t * Math.PI * 2 * st.spinSpeed + st.phase;
+    const ang2 = ang * st.tilt;
     const cosA = Math.cos(ang), sinA = Math.sin(ang);
-    const focal = 1.6;
-    const scale = Math.min(w, h) * 0.42;
+    const cosB = Math.cos(ang2), sinB = Math.sin(ang2);
+    const focal = 2.2;
+    const zoom = (st.zoom || 1);
+    // No audio-driven scale pulse: the silhouette stays steady; only edges
+    // add/remove with the music.
+    const baseScale = Math.min(w, h) * 0.55 * zoom * st.sizeJitter;
 
     function project(p) {
-      const x = p.x * cosA - p.z * sinA;
-      const z = p.x * sinA + p.z * cosA;
-      const persp = focal / (focal - z);
-      return { sx: cx + x * scale * persp, sy: cy + p.y * scale * persp, depth: z };
+      const x1 = p.x * cosA - p.z * sinA;
+      const z1 = p.x * sinA + p.z * cosA;
+      const y2 = p.y * cosB - z1 * sinB;
+      const z2 = p.y * sinB + z1 * cosB;
+      const persp = focal / (focal - z2);
+      return { sx: cx + x1 * baseScale * persp, sy: cy + y2 * baseScale * persp, depth: z2 };
     }
     const pts = st.points.map(project);
 
-    ctx.strokeStyle = hexA(pal.fg, 0.55);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (const [a, b] of st.edges) {
-      ctx.moveTo(pts[a].sx, pts[a].sy);
-      ctx.lineTo(pts[b].sx, pts[b].sy);
+    // Edges add/remove with audio. A small "always-on" set of edges keeps the
+    // structure readable when the track is quiet.
+    ctx.lineCap = 'round';
+    const edgeCount = st.edges.length;
+    const alwaysOnCount = Math.max(3, Math.floor(edgeCount * 0.25));
+    for (let ei = 0; ei < edgeCount; ei++) {
+      const [ai, bi] = st.edges[ei];
+      const pa = pts[ai], pb = pts[bi];
+      const avgZ = (pa.depth + pb.depth) / 2;
+      const depth01 = (avgZ + 1) / 2;
+      const fftBin = (ei * 11 + 3) % a.fft.length;
+      const audioVal = a.fft[fftBin] / 255;
+      const isAlwaysOn = ei < alwaysOnCount;
+      if (!isAlwaysOn && audioVal < 0.14) continue;
+      const audioMix = isAlwaysOn ? (0.6 + audioVal * 0.4) : audioVal;
+      const op = (0.32 + depth01 * 0.55) * (0.55 + audioMix * 0.55);
+      ctx.strokeStyle = hexA(pal.fg, Math.min(1, op));
+      ctx.lineWidth = 1.0 + depth01 * 1.2 + audioVal * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(pa.sx, pa.sy);
+      ctx.lineTo(pb.sx, pb.sy);
+      ctx.stroke();
     }
-    ctx.stroke();
 
+    // Vertex markers — squares; hubs draw a touch larger so the structure reads.
+    const hubSet = new Set(st.hubs || []);
     ctx.fillStyle = pal.fg;
-    ctx.strokeStyle = pal.fg;
-    ctx.font = '300 12px "Roboto Mono", monospace';
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i];
-      const k = st.points[i].kind;
-      if (k === 'dot') {
-        ctx.beginPath(); ctx.arc(p.sx, p.sy, 3, 0, Math.PI * 2); ctx.fill();
-      } else if (k === 'x') {
-        ctx.beginPath();
-        ctx.moveTo(p.sx - 6, p.sy - 6); ctx.lineTo(p.sx + 6, p.sy + 6);
-        ctx.moveTo(p.sx + 6, p.sy - 6); ctx.lineTo(p.sx - 6, p.sy + 6);
-        ctx.stroke();
-      } else {
-        ctx.beginPath();
-        ctx.moveTo(p.sx, p.sy - 9);
-        ctx.lineTo(p.sx - 6, p.sy + 5);
-        ctx.lineTo(p.sx + 6, p.sy + 5);
-        ctx.closePath(); ctx.fill();
-      }
-      if (st.points[i].label) ctx.fillText(st.points[i].label, p.sx + 9, p.sy - 9);
+      const depth = (p.depth + 1) / 2;
+      if (depth < 0.05) continue;
+      const isHub = hubSet.has(i);
+      const sz = (isHub ? 7 : 4) + depth * (isHub ? 8 : 5);
+      const op = 0.5 + depth * 0.5;
+      ctx.globalAlpha = op;
+      ctx.fillRect(p.sx - sz / 2, p.sy - sz / 2, sz, sz);
     }
+    ctx.globalAlpha = 1;
 
-    if (st.hasArc) {
-      ctx.strokeStyle = pal.fg;
-      ctx.lineWidth = 1;
-      const ax = w * 0.16, ay = h * 0.10;
-      for (let i = 0; i < 8; i++) {
-        ctx.beginPath();
-        ctx.arc(ax, ay, 32 + i * 9, Math.PI * 0.25, Math.PI * 0.75);
-        ctx.stroke();
+    if (st.labelEvery > 0) {
+      ctx.fillStyle = hexA(pal.fg, 0.65);
+      ctx.font = '300 11px "Roboto Mono", monospace';
+      for (let i = 0; i < pts.length; i += st.labelEvery) {
+        const p = pts[i];
+        const depth = (p.depth + 1) / 2;
+        if (depth < 0.5) continue;
+        ctx.fillText(`${pad2((i * 13) % 100)}`, p.sx + 9, p.sy - 9);
       }
     }
   }
 
+
+  // ========================================================
   const generators = [
-    { name: 'PHYLLO',    init: initPhyllo,    draw: drawPhyllo },
-    { name: 'LISSAJOUS', init: initLissajous, draw: drawLissajous },
-    { name: 'FLOW',      init: initFlow,      draw: drawFlow },
-    { name: 'TRUCHET',   init: initTruchet,   draw: drawTruchet },
-    { name: 'ORB',       init: initOrb,       draw: drawOrb },
-    { name: 'VECTOR',    init: initVector,    draw: drawVector },
+    { name: 'ASCII',  init: initAscii,  draw: drawAscii },
+    { name: 'WAVE',   init: initWave,   draw: drawWave },
+    { name: 'FLOW',   init: initFlow,   draw: drawFlow },
+    { name: 'VECTOR', init: initVector, draw: drawVector },
   ];
 
   // ---------- Safe zone helpers ----------
@@ -714,11 +741,7 @@ window.OnlyNoiseGenerators = (function () {
     return { x: padX, y: padY, w: w - padX * 2, h: h - padY * 2 };
   }
 
-  function pad2(n) { return String(Math.max(0, Math.min(99, n | 0))).padStart(2, '0'); }
-
-  // ---------- BLEED FRAME (matches Figma 10001-8190 within new safe zone) ----------
-  // Brackets at the safe-zone corners (the safe zone IS the inset).
-  // Text block sits 40px inside the safe-zone top-left.
+  // ---------- BLEED FRAME ----------
   function drawBleedFrame(ctx, t, palette, meta) {
     const w = ctx.canvas.width, h = ctx.canvas.height;
     const sz = getSafeZone(w, h);
@@ -731,7 +754,6 @@ window.OnlyNoiseGenerators = (function () {
     const x1 = sz.x + sz.w, y1 = sz.y + sz.h;
     const arm = 30;
 
-    // corner brackets
     ctx.beginPath();
     ctx.moveTo(x0, y0 + arm); ctx.lineTo(x0, y0); ctx.lineTo(x0 + arm, y0);
     ctx.moveTo(x1 - arm, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1, y0 + arm);
@@ -739,24 +761,21 @@ window.OnlyNoiseGenerators = (function () {
     ctx.moveTo(x1 - arm, y1); ctx.lineTo(x1, y1); ctx.lineTo(x1, y1 - arm);
     ctx.stroke();
 
-    // side ticks at vertical mid (60px tall)
     const midY = (y0 + y1) / 2;
     ctx.beginPath();
     ctx.moveTo(x0, midY - 30); ctx.lineTo(x0, midY + 30);
     ctx.moveTo(x1, midY - 30); ctx.lineTo(x1, midY + 30);
     ctx.stroke();
 
-    // text block: starts 40px inside the safe-zone top-left
     const tx = sz.x + 40;
     const ty = sz.y + 40;
     const colW = 328, colGap = 24;
 
-    // Column 1: ARTIST + CATALOG NO/RELEASE DATE
     ctx.font = '500 14px "Roboto Mono", monospace';
     ctx.fillText(meta.artist.toUpperCase(), tx, ty);
 
     const labelLineH = 18;
-    const labelY1 = ty + 24 + 14;          // 14 = approx font height baseline offset; 24 = vertical gap
+    const labelY1 = ty + 24 + 14;
     const labelY2 = labelY1 + labelLineH + 6;
     ctx.font = '300 14px "Roboto Mono", monospace';
     ctx.fillText('CATALOG NO:', tx, labelY1);
@@ -764,7 +783,6 @@ window.OnlyNoiseGenerators = (function () {
     ctx.fillText('RELEASE DATE:', tx, labelY2);
     ctx.fillText(meta.releaseDate || '--.--.--', tx + 168, labelY2);
 
-    // Column 2: TITLE + TRACK 01/TIME
     const tx2 = tx + colW + colGap;
     ctx.font = '500 14px "Roboto Mono", monospace';
     ctx.fillText('"' + meta.title.toUpperCase() + '"', tx2, ty);
@@ -780,9 +798,7 @@ window.OnlyNoiseGenerators = (function () {
     ctx.restore();
   }
 
-  // ---------- CONTAIN FRAME (matches Figma 10001-7973) ----------
-  // Outer frame, 6×6 grid, side ticks, "00" top-left, dotted left guide,
-  // and a vertical/rotated text column on the right with two groups (40px gap inside, 24px between).
+  // ---------- CONTAIN FRAME ----------
   function drawContainFrame(ctx, t, palette, meta) {
     const w = ctx.canvas.width, h = ctx.canvas.height;
     const sz = getSafeZone(w, h);
@@ -790,14 +806,12 @@ window.OnlyNoiseGenerators = (function () {
     ctx.strokeStyle = palette.fg;
     ctx.fillStyle = palette.fg;
 
-    // Outer rect IS the safe zone in the new layout
     const x = sz.x, y = sz.y;
     const innerW = sz.w, innerH = sz.h;
 
     ctx.lineWidth = 1.5;
     ctx.strokeRect(x, y, innerW, innerH);
 
-    // grid (faint)
     ctx.save();
     ctx.globalAlpha = 0.32;
     ctx.lineWidth = 1;
@@ -812,7 +826,6 @@ window.OnlyNoiseGenerators = (function () {
     }
     ctx.restore();
 
-    // side ticks
     ctx.lineWidth = 1.5;
     const midY = y + innerH / 2;
     const tickLen = 16;
@@ -821,11 +834,9 @@ window.OnlyNoiseGenerators = (function () {
     ctx.moveTo(x + innerW, midY); ctx.lineTo(x + innerW + tickLen, midY);
     ctx.stroke();
 
-    // small "00" top-left
     ctx.font = '500 12px "Roboto Mono", monospace';
     ctx.fillText('00', x + 10, y + 18);
 
-    // dotted left guide
     ctx.save();
     ctx.setLineDash([2, 4]);
     ctx.lineWidth = 1;
@@ -835,11 +846,6 @@ window.OnlyNoiseGenerators = (function () {
     ctx.stroke();
     ctx.restore();
 
-    // RIGHT-SIDE rotated metadata column
-    // Two groups, each a "card": heading + label/value rows
-    // Group 1: ARTIST / CATALOG NO / RELEASE DATE
-    // Group 2: TITLE / TRACK 01 / TIME
-    // Each group rotated 90° — text reads top-to-bottom on the right edge.
     const rightX = x + innerW;
     drawContainGroup(ctx, rightX - 40, y + 40, palette, [
       { type: 'heading', text: meta.artist.toUpperCase() },
@@ -857,36 +863,32 @@ window.OnlyNoiseGenerators = (function () {
     ctx.restore();
   }
 
-  // Renders a single rotated group of text starting at canvas position (px, py).
-  // Items flow downward in canvas terms (i.e. left-to-right in rotated text terms).
   function drawContainGroup(ctx, px, py, palette, items) {
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(Math.PI / 2);
     ctx.fillStyle = palette.fg;
 
-    // For each item, advance y (in rotated frame) by appropriate height.
     let yCur = 0;
     for (const item of items) {
       if (item.type === 'heading') {
         ctx.font = '500 14px "Roboto Mono", monospace';
         ctx.fillText(item.text, yCur, 14);
-        yCur += 14 + 24;     // heading + 24 gap
+        yCur += 14 + 24;
       } else if (item.type === 'kv') {
         ctx.font = '300 14px "Roboto Mono", monospace';
         ctx.fillText(item.label, yCur, 14);
         ctx.fillText(item.value, yCur, 14 + 18);
-        yCur += 14 + 18 + 6;  // two lines + 6 gap
+        yCur += 14 + 18 + 6;
       }
     }
     ctx.restore();
   }
 
-  // ---------- BOXED FRAME (matches Figma 10040-70) ----------
-  // Dotted register-grid: vertical dotted lines at safe-zone L/R, horizontal
-  // dotted lines at safe-zone top/bottom, plus a header strip line and a
-  // footer-tick line aligned with the small "01"/"00" corner labels. A
-  // 4-line metadata block sits 40px inside the safe-zone top-left.
+  // ---------- BOXED FRAME ----------
+  // Solid main lines along the safe-zone top/bottom and L/R, plus a single
+  // dashed center line. A 3-line metadata block sits 40px inside the
+  // safe-zone top-left.
   function drawBoxedFrame(ctx, t, palette, meta) {
     const w = ctx.canvas.width, h = ctx.canvas.height;
     const sz = getSafeZone(w, h);
@@ -897,31 +899,19 @@ window.OnlyNoiseGenerators = (function () {
     const x0 = sz.x, y0 = sz.y;
     const x1 = sz.x + sz.w, y1 = sz.y + sz.h;
 
-    ctx.save();
-    ctx.setLineDash([2, 4]);
     ctx.lineWidth = 1;
-    // header strip ~190px from top
-    ctx.beginPath(); ctx.moveTo(0, 190); ctx.lineTo(w, 190); ctx.stroke();
-    // safe-zone top
     ctx.beginPath(); ctx.moveTo(0, y0); ctx.lineTo(w, y0); ctx.stroke();
-    // safe-zone bottom
     ctx.beginPath(); ctx.moveTo(0, y1); ctx.lineTo(w, y1); ctx.stroke();
-    // footer strip ~190px from bottom
-    ctx.beginPath(); ctx.moveTo(0, h - 190); ctx.lineTo(w, h - 190); ctx.stroke();
-    // verticals at safe-zone L/R
     ctx.beginPath(); ctx.moveTo(x0, 0); ctx.lineTo(x0, h); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, h); ctx.stroke();
+
+    ctx.save();
+    ctx.setLineDash([2, 4]);
+    ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
     ctx.restore();
 
-    // Small corner labels — "01" outside-bottom-left of safe zone, "00" outside-bottom-right
-    ctx.font = '400 9.4px "Roboto Mono", monospace';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText('01', x0 - 32, y1 + 14);
-    ctx.fillText('00', x1 + 12, y1 + 14);
-
-    // Metadata text block — 40px inside safe-zone top-left, two columns
     const tx = x0 + 40;
-    const ty = y0 + 40 + 14; // baseline of first row
+    const ty = y0 + 40 + 14;
     const colW = 168;
     const lineH = 18;
     const groupGap = 24;
@@ -945,15 +935,11 @@ window.OnlyNoiseGenerators = (function () {
   }
 
   // ---------- top-level draw ----------
-  // Visual layer is rendered to an offscreen canvas at full size, then drawn onto
-  // the main canvas with optional zoom. Frame chrome is drawn unscaled.
-  // In CONTAIN mode, the visual is clipped to the inner frame.
   function renderAsset1(ctx, t, gen, state, palette, frameMode, meta, zoom, fxMode) {
     const w = ctx.canvas.width, h = ctx.canvas.height;
     const z = zoom || 1;
     const sz = getSafeZone(w, h);
 
-    // visual offscreen
     const off = document.createElement('canvas');
     off.width = w; off.height = h;
     const octx = off.getContext('2d');
@@ -961,14 +947,15 @@ window.OnlyNoiseGenerators = (function () {
       w, h, cx: w / 2, cy: h / 2,
       maxR: Math.min(w, h) * 0.5,
       waveform: meta.waveform,
+      title: meta.title,
+      lyrics: meta.lyrics,
+      userOpts: meta.userOpts || {},
     };
     gen.draw(octx, t, state, palette, frame, fxMode || 'line');
 
-    // base bg
     ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, w, h);
 
-    // visual layer (zoomed, clipped if contain)
     ctx.save();
     if (frameMode === 'contain') {
       ctx.beginPath();
@@ -983,7 +970,6 @@ window.OnlyNoiseGenerators = (function () {
     ctx.drawImage(off, 0, 0);
     ctx.restore();
 
-    // chrome
     if (frameMode === 'bleed') drawBleedFrame(ctx, t, palette, meta);
     else drawContainFrame(ctx, t, palette, meta);
   }

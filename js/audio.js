@@ -55,6 +55,8 @@ window.OnlyNoiseAudio = (function () {
     const bpm = await detectBpm(audioBuffer);
     // Downsampled waveform (peaks per ~1024 samples) for visualizers
     const waveform = computeWaveform(audioBuffer, 2048);
+    // ID3 tags (artist/title) — best-effort, returns {} on any failure.
+    const tags = readTagsFromBuffer(arrayBuffer, file.size);
 
     return {
       duration,
@@ -63,7 +65,96 @@ window.OnlyNoiseAudio = (function () {
       bpm,
       waveform,
       audioBuffer,
+      tags,
     };
+  }
+
+  // ---------- ID3 tag parsing ----------
+  // Returns { artist, title } from ID3v2 (preferred, at file start) or ID3v1
+  // (fallback, last 128 bytes). Any decode error → {}.
+  function readTagsFromBuffer(arrayBuffer, fileSize) {
+    try {
+      const head = new Uint8Array(arrayBuffer, 0, 10);
+      if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) {
+        const version = head[3];
+        const size = ((head[6] & 0x7f) << 21) | ((head[7] & 0x7f) << 14)
+                   | ((head[8] & 0x7f) << 7)  |  (head[9] & 0x7f);
+        const body = new Uint8Array(arrayBuffer, 10, Math.min(size, arrayBuffer.byteLength - 10));
+        const out = parseV2Frames(body, version);
+        if (out.artist || out.title) return out;
+      }
+      if (fileSize >= 128) {
+        const tail = new Uint8Array(arrayBuffer, fileSize - 128, 128);
+        if (tail[0] === 0x54 && tail[1] === 0x41 && tail[2] === 0x47) {
+          return {
+            title: trimLatin1(tail.subarray(3, 33)),
+            artist: trimLatin1(tail.subarray(33, 63)),
+          };
+        }
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  function trimLatin1(buf) {
+    let end = buf.length;
+    while (end > 0 && (buf[end - 1] === 0 || buf[end - 1] === 32)) end--;
+    return new TextDecoder('iso-8859-1').decode(buf.subarray(0, end));
+  }
+
+  function parseV2Frames(buf, version) {
+    const wantArtist = version >= 3 ? 'TPE1' : 'TP1';
+    const wantTitle  = version >= 3 ? 'TIT2' : 'TT2';
+    const idLen = version >= 3 ? 4 : 3;
+    const sizeLen = version >= 3 ? 4 : 3;
+    const flagsLen = version >= 3 ? 2 : 0;
+    let i = 0, artist = '', title = '';
+    while (i + idLen + sizeLen + flagsLen < buf.length) {
+      if (buf[i] === 0) break; // padding
+      let id = '';
+      for (let k = 0; k < idLen; k++) id += String.fromCharCode(buf[i + k]);
+      let size;
+      if (version >= 4) {
+        size = ((buf[i+4] & 0x7f) << 21) | ((buf[i+5] & 0x7f) << 14)
+             | ((buf[i+6] & 0x7f) << 7)  |  (buf[i+7] & 0x7f);
+      } else if (version === 3) {
+        size = (buf[i+4] << 24) | (buf[i+5] << 16) | (buf[i+6] << 8) | buf[i+7];
+      } else {
+        size = (buf[i+3] << 16) | (buf[i+4] << 8) | buf[i+5];
+      }
+      if (size < 0 || size > buf.length) break;
+      const dataStart = i + idLen + sizeLen + flagsLen;
+      const data = buf.subarray(dataStart, dataStart + size);
+      if (id === wantArtist) artist = decodeTextFrame(data);
+      else if (id === wantTitle) title = decodeTextFrame(data);
+      i = dataStart + size;
+      if (artist && title) break;
+    }
+    return { artist, title };
+  }
+
+  function decodeTextFrame(data) {
+    if (!data.length) return '';
+    const enc = data[0];
+    const body = data.subarray(1);
+    let txt = '';
+    if (enc === 0) {
+      txt = new TextDecoder('iso-8859-1').decode(body);
+    } else if (enc === 1) {
+      // UTF-16 with BOM
+      if (body.length >= 2 && body[0] === 0xff && body[1] === 0xfe) {
+        txt = new TextDecoder('utf-16le').decode(body.subarray(2));
+      } else if (body.length >= 2 && body[0] === 0xfe && body[1] === 0xff) {
+        txt = new TextDecoder('utf-16be').decode(body.subarray(2));
+      } else {
+        txt = new TextDecoder('utf-16le').decode(body);
+      }
+    } else if (enc === 2) {
+      txt = new TextDecoder('utf-16be').decode(body);
+    } else if (enc === 3) {
+      txt = new TextDecoder('utf-8').decode(body);
+    }
+    return txt.replace(/\0+$/g, '').trim();
   }
 
   function computeWaveform(audioBuffer, bins) {

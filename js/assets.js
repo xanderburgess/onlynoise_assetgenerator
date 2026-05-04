@@ -48,14 +48,17 @@ window.OnlyNoiseAssets = (function () {
       ? window.OnlyNoiseGenerators.getSafeZone(w, h)
       : { x: 0, y: (h - 1350) / 2, w: 1080, h: 1350 };
 
-    // Per Figma 10019:932 — frame 1080×1920.
-    //   Disc "Group 2": position (170, 482), size 740×740 → center (540, 852), radius 370.
-    //   Text frame:     position (453, 1262), size 174×188 (drawn in drawAsset2Chrome).
-    // Disc position is fixed to the absolute Figma coordinates so the layout matches
-    // the design exactly regardless of the text block's measured height.
-    const radius = 370;
-    const cx = w / 2;        // 540
-    const cy = 482 + radius; // 852
+    // Per Figma 10042:108 — frame 1080×1920, padding 110 L/R + 455 T/B,
+    // inner area 860×1010 at (110, 455). Spinner block is 860×860:
+    //   row 1 — top corners (30px tall, justified to inner L/R edges)
+    //   row 2 — disc 800×800 (centered horizontally in the 860 row)
+    //   row 3 — bottom corners (30px tall)
+    // Vertically centered in the inner area so a 40px gap + text block fits
+    // beneath it. drawAsset2Chrome handles the corners and text.
+    const padY = 455;
+    const radius = 400;                 // 800 / 2
+    const cx = w / 2;                   // 540
+    const cy = padY + 31 + radius;      // 1px-of-vertical-centering + 30 corner + 400 = 886
 
     // Geometry: outer guard ring, ring stack, inner guard ring
     const outerR        = radius * 0.99;
@@ -156,52 +159,82 @@ window.OnlyNoiseAssets = (function () {
     drawAsset2Chrome(ctx, palette, meta);
   }
 
-  // Centered text block beneath the spinner disc — per Figma 10019:932.
-  //   Text frame:    (453, 1262), size 174×188.
-  //   Inner content: Frame 7 at offset (7, 40) within text frame → starts at (460, 1302).
-  //   Title group (Frame 15, h=58): two rows of 26 — XANDOS at y=0, "AFTER" at y=32.
-  //     (Roboto Mono Medium 20px, 32px between row-tops.)
-  //   Group gap: 24 (Frame 15 ends at y=58, Frame 6 begins at y=82).
-  //   Meta group (Frame 6, h=66): three rows of 18 at y=0, 24, 48.
-  //     (Roboto Mono Light 14px, 24px between row-tops.)
+  // Per Figma 10042:108 — spinner frame chrome.
+  //   Inner area (110, 455) → (970, 1465). Spinner block is 860×860 vertically
+  //   centred (with 1px slack), then 40px gap, then text block at inner-left.
+  //   Corner brackets: 30×30 L-shapes at the 4 corners of the spinner block.
+  //   Text block: 328 wide, two 160-wide columns + 8 gap, all rows 14px / 18 lh.
   function drawAsset2Chrome(ctx, palette, meta) {
-    const w = ctx.canvas.width;
-    const cx = w / 2;
-
-    const TITLE_SIZE   = 20, TITLE_ROW_H   = 26, TITLE_ROW_GAP = 32;
-    const META_SIZE    = 14, META_ROW_H    = 18, META_ROW_GAP  = 24;
-    const ARTIST_ROW_TOP = 1302;                     // 1262 + 40
-    const META_ROW_TOP   = ARTIST_ROW_TOP + 58 + 24; // 1384
-
-    // baseline ≈ row top + ascent + half the leading
-    const baseline = (rowTop, fontSize, rowH) =>
-      rowTop + fontSize * 0.78 + (rowH - fontSize) / 2;
+    const w = ctx.canvas.width, h = ctx.canvas.height;
+    const padX = 110;
+    const padY = 455;
+    const innerW = w - padX * 2;        // 860
+    const spinnerBlockTop = padY + 1;   // 456 (1px vertical centering slack)
+    const spinnerBlockH = 860;          // 30 + 800 + 30
+    const cornerLen = 30;
+    const lineW = 1;
 
     ctx.save();
+    ctx.strokeStyle = palette.fg;
     ctx.fillStyle = palette.fg;
-    ctx.textAlign = 'center';
+    ctx.lineWidth = lineW;
+    ctx.lineCap = 'butt';
+
+    // Corner brackets — each is two perpendicular 30px strokes meeting at the
+    // outer corner, opening inward toward the disc.
+    const xL = padX, xR = w - padX;
+    const yT = spinnerBlockTop, yB = spinnerBlockTop + spinnerBlockH;
+    function bracket(x, y, dx, dy) {
+      ctx.beginPath();
+      ctx.moveTo(x + dx * cornerLen, y);
+      ctx.lineTo(x, y);
+      ctx.lineTo(x, y + dy * cornerLen);
+      ctx.stroke();
+    }
+    bracket(xL, yT, +1, +1);  // top-left
+    bracket(xR, yT, -1, +1);  // top-right
+    bracket(xL, yB, +1, -1);  // bottom-left
+    bracket(xR, yB, -1, -1);  // bottom-right
+
+    // Text block — anchored at inner-left, 40px below the spinner block.
+    const textTop = yB + 40;
+    const COL_W = 160;
+    const COL_GAP = 8;
+    const colLabelX = padX;
+    const colValueX = padX + COL_W + COL_GAP;  // 278
+    const FONT_SIZE = 14;
+    const LINE_H = 18;
+    const GROUP_GAP = 24;
+    const ROW_GAP = 6;
+
+    // baseline ≈ row top + ascent + half the leading
+    const baseline = (rowTop) =>
+      rowTop + FONT_SIZE * 0.78 + (LINE_H - FONT_SIZE) / 2;
+
+    const row1Top = textTop;                              // title pair
+    const row2Top = row1Top + LINE_H + GROUP_GAP;         // CATALOG NO
+    const row3Top = row2Top + LINE_H + ROW_GAP;           // DURATION
+    const row4Top = row3Top + LINE_H + ROW_GAP;           // BPM
+
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '-0.07em';
 
-    // Title group — Roboto Mono Medium 20px
-    ctx.font = `500 ${TITLE_SIZE}px "Roboto Mono", monospace`;
-    if ('letterSpacing' in ctx) ctx.letterSpacing = `${-TITLE_SIZE * 0.01}px`;
-    ctx.fillText(meta.artist.toUpperCase(), cx,
-                 baseline(ARTIST_ROW_TOP, TITLE_SIZE, TITLE_ROW_H));
-    ctx.fillText('"' + meta.title.toUpperCase() + '"', cx,
-                 baseline(ARTIST_ROW_TOP + TITLE_ROW_GAP, TITLE_SIZE, TITLE_ROW_H));
+    // Title pair — Roboto Mono Medium 14px
+    ctx.font = `500 ${FONT_SIZE}px "Roboto Mono", monospace`;
+    ctx.fillText(meta.artist.toUpperCase(), colLabelX, baseline(row1Top));
+    ctx.fillText('"' + meta.title.toUpperCase() + '"', colValueX, baseline(row1Top));
 
-    // Meta group — Roboto Mono Light 14px
-    ctx.font = `300 ${META_SIZE}px "Roboto Mono", monospace`;
-    if ('letterSpacing' in ctx) ctx.letterSpacing = `${-META_SIZE * 0.01}px`;
-    ctx.fillText(`CATALOG NO: ${meta.release}`, cx,
-                 baseline(META_ROW_TOP, META_SIZE, META_ROW_H));
-    ctx.fillText(`DURATION: ${meta.length || '[UPLOAD MP3]'}`, cx,
-                 baseline(META_ROW_TOP + META_ROW_GAP, META_SIZE, META_ROW_H));
-    ctx.fillText(`BPM: ${meta.bpm || '[UPLOAD MP3]'}`, cx,
-                 baseline(META_ROW_TOP + META_ROW_GAP * 2, META_SIZE, META_ROW_H));
+    // Meta rows — Roboto Mono Light 14px
+    ctx.font = `300 ${FONT_SIZE}px "Roboto Mono", monospace`;
+    ctx.fillText('CATALOG NO:', colLabelX, baseline(row2Top));
+    ctx.fillText(meta.release, colValueX, baseline(row2Top));
+    ctx.fillText('DURATION', colLabelX, baseline(row3Top));
+    ctx.fillText(meta.length || '[UPLOAD MP3]', colValueX, baseline(row3Top));
+    ctx.fillText('BPM', colLabelX, baseline(row4Top));
+    ctx.fillText(meta.bpm ? String(meta.bpm) : '[UPLOAD MP3]', colValueX, baseline(row4Top));
 
     if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
-    ctx.textAlign = 'left';
     ctx.restore();
   }
 
@@ -237,6 +270,16 @@ window.OnlyNoiseAssets = (function () {
       // before any artwork is uploaded.
       ctx.fillStyle = '#EBEBED';
       ctx.fillRect(0, 0, STICKER_SIZE, STICKER_SIZE);
+      const fontPx = Math.round(STICKER_SIZE * 0.022);
+      ctx.save();
+      ctx.fillStyle = '#888888';
+      ctx.font = `300 ${fontPx}px "Roboto Mono", monospace`;
+      if ('letterSpacing' in ctx) ctx.letterSpacing = `${fontPx * 0.2}px`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('[IMAGE REQUIRED]', STICKER_SIZE / 2, STICKER_SIZE / 2);
+      if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+      ctx.restore();
       drawStickerOverlay(ctx, 0, 0, STICKER_SIZE, STICKER_SIZE, meta);
       return;
     }

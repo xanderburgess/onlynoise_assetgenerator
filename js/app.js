@@ -33,11 +33,17 @@
     cw: 0,              // colorway index
     // asset 1
     genIndex: 0,
+    songSeed: 0xC0DEA1 ^ 0x517E,  // derived from uploaded audio fingerprint
     seed: Math.floor(Math.random() * 1e9),
     frameMode: 'bleed',
     fxMode: 'line',  // 'line' or 'noise'
-    paused: false,
     zoom: 1.0,
+    asciiSpacing: 15,
+    asciiThreshold: 0.04,
+    asciiMode: 'flow',      // 'flow' | 'pulse'
+    asciiCharset: 'circles',
+    vectorDensity: 0.5,        // 0..1
+    vectorRandomness: 0.6,     // 0 = clean polyhedron, 1 = chaotic point cloud
     // asset 2
     rings: 43,
     speed: 0,
@@ -70,16 +76,18 @@
     videoSize: 14,          // ascii cell size px
     videoGrid: 100,         // ascii grid % (60..180)
     videoSpacing: 0,        // ascii extra spacing px
+    // release date — editable, defaults to today (DD.MM.YY).
+    releaseDate: '',
     // active tab
-    activeTab: 1, // 1=STICKER, 2=CODEART, 3=SPINNER, 4=ARTWORK, 5=ANALYSER, 6=VIDEO
+    activeTab: 1, // 1=STICKER, 2=ARTWORK, 3=SPINNER, 4=CODEART, 5=ANALYSIS, 6=VIDEO
   };
 
   // Tab index → renderer
   const TAB_RENDERERS = {
     1: () => renderAsset3Preview(),
-    2: () => renderAsset1Preview(),
+    2: () => renderAsset4Preview(),
     3: () => renderAsset2Preview(),
-    4: () => renderAsset4Preview(),
+    4: () => renderAsset1Preview(),
     5: () => renderAsset5Preview(),
     6: () => renderAsset6Preview(),
   };
@@ -109,6 +117,30 @@
   $('releaseInput').addEventListener('input', () => { updateReleaseState(); renderActive(); });
   updateReleaseState();
 
+  // Release date — three DD/MM/YY cells, default to today, joined into
+  // state.releaseDate so every frame (BLEED / CONTAIN / BOXED) picks it up.
+  (function initReleaseDate() {
+    const dd = $('releaseDateDD'), mm = $('releaseDateMM'), yy = $('releaseDateYY');
+    if (!dd || !mm || !yy) return;
+    const todayParts = todayDDMMYY().split('.');
+    dd.value = todayParts[0] || '';
+    mm.value = todayParts[1] || '';
+    yy.value = todayParts[2] || '';
+    state.releaseDate = `${dd.value}.${mm.value}.${yy.value}`;
+    const cells = [dd, mm, yy];
+    cells.forEach((cell, i) => {
+      cell.addEventListener('input', () => {
+        // Strip non-digits but keep the input editable.
+        const cleaned = cell.value.replace(/[^0-9]/g, '').slice(0, 2);
+        if (cleaned !== cell.value) cell.value = cleaned;
+        state.releaseDate = `${dd.value}.${mm.value}.${yy.value}`;
+        if (cell.value.length === 2 && i < cells.length - 1) cells[i + 1].focus();
+        renderActive();
+      });
+      cell.addEventListener('focus', (e) => e.target.select());
+    });
+  })();
+
   // Audio upload
   async function handleAudioFile(file) {
     if (!file) return;
@@ -117,10 +149,25 @@
     try {
       const result = await Audio.analyzeFile(file);
       state.audio = result;
+      state.songSeed = computeSongSeed(result);
+      rebuildAsset1State();
       $('metaLength').value = Audio.formatLength(result.duration);
       $('metaBitrate').value = `${result.bitrate} kbps`;
       $('metaSample').value = `${(result.sampleRate / 1000).toFixed(1)} kHz`;
       $('metaBpm').value = result.bpm ? String(result.bpm) : '---';
+      // Auto-fill ARTIST / TITLE from ID3 tags only when those fields are
+      // empty — preserves anything the user has already typed.
+      const tags = result.tags || {};
+      const artistEl = $('artistInput');
+      const titleEl = $('titleInput');
+      if (tags.artist && !artistEl.value.trim()) {
+        artistEl.value = tags.artist;
+        state.artist = tags.artist;
+      }
+      if (tags.title && !titleEl.value.trim()) {
+        titleEl.value = tags.title;
+        state.title = tags.title;
+      }
       // Auto-pick a sensible default snippet on load:
       //   • length = 8 bars at the detected BPM (clamped to 10..30s),
       //     falling back to 15s if BPM is unknown
@@ -348,15 +395,20 @@
   });
 
   // Asset 1 controls
-  document.querySelectorAll('#genPills .pill').forEach((b) => {
-    b.addEventListener('click', () => {
-      document.querySelectorAll('#genPills .pill').forEach((x) => x.classList.remove('active'));
-      b.classList.add('active');
-      state.genIndex = parseInt(b.dataset.gen, 10);
+  function updateTypeSubVisibility() {
+    document.querySelectorAll('.ctrl-panel[data-ctrl="4"] .type-sub').forEach((el) => {
+      el.classList.toggle('active', String(state.genIndex) === el.dataset.type);
+    });
+  }
+  if ($('genSelect')) {
+    $('genSelect').addEventListener('change', (e) => {
+      state.genIndex = parseInt(e.target.value, 10) || 0;
       rebuildAsset1State();
+      updateTypeSubVisibility();
       renderActive();
     });
-  });
+  }
+  updateTypeSubVisibility();
   document.querySelectorAll('#framePills .pill').forEach((b) => {
     b.addEventListener('click', () => {
       document.querySelectorAll('#framePills .pill').forEach((x) => x.classList.remove('active'));
@@ -378,14 +430,53 @@
     rebuildAsset1State();
     renderActive();
   });
-  $('pauseBtn').addEventListener('click', () => {
-    state.paused = !state.paused;
-    $('pauseBtn').textContent = state.paused ? '▶ PLAY' : '⏸ PAUSE';
-  });
   $('zoomSlider').addEventListener('input', (e) => {
     state.zoom = parseInt(e.target.value, 10) / 100;
     $('zoomVal').textContent = `${e.target.value}%`;
   });
+  // ASCII-specific
+  if ($('asciiSpacing')) {
+    $('asciiSpacing').addEventListener('input', (e) => {
+      state.asciiSpacing = parseInt(e.target.value, 10);
+      $('asciiSpacingVal').textContent = `${state.asciiSpacing}px`;
+    });
+  }
+  if ($('asciiThreshold')) {
+    $('asciiThreshold').addEventListener('input', (e) => {
+      const pct = parseInt(e.target.value, 10);
+      state.asciiThreshold = pct / 100;
+      $('asciiThresholdVal').textContent = `${pct}%`;
+    });
+  }
+  if ($('asciiCharset')) {
+    $('asciiCharset').addEventListener('change', (e) => {
+      state.asciiCharset = e.target.value;
+    });
+  }
+  document.querySelectorAll('#asciiModePills .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#asciiModePills .pill').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.asciiMode = b.dataset.asciiMode;
+    });
+  });
+  // VECTOR-specific
+  if ($('vectorDensity')) {
+    $('vectorDensity').addEventListener('input', (e) => {
+      const pct = parseInt(e.target.value, 10);
+      state.vectorDensity = pct / 100;
+      $('vectorDensityVal').textContent = `${pct}%`;
+      if (state.genIndex === 3) rebuildAsset1State();
+    });
+  }
+  if ($('vectorRandomness')) {
+    $('vectorRandomness').addEventListener('input', (e) => {
+      const pct = parseInt(e.target.value, 10);
+      state.vectorRandomness = pct / 100;
+      $('vectorRandomnessVal').textContent = `${pct}%`;
+      if (state.genIndex === 3) rebuildAsset1State();
+    });
+  }
 
   // Asset 2 controls
   $('ringsSlider').addEventListener('input', (e) => {
@@ -453,10 +544,32 @@
   });
 
   // ---------- State for asset 1 generator ----------
+  // FNV-1a hash over downsampled waveform + bpm + duration. Same upload always
+  // produces the same songSeed, so the visual is the song's "brand"; REGEN
+  // varies state.seed but generators only perturb within the song's family.
+  function computeSongSeed(audio) {
+    let h = 2166136261 >>> 0;
+    function mix(n) { h ^= (n | 0); h = Math.imul(h, 16777619) >>> 0; }
+    if (audio && audio.waveform) {
+      const wf = audio.waveform;
+      const samples = 256;
+      for (let i = 0; i < samples; i++) {
+        const idx = Math.floor((i / samples) * wf.length);
+        mix(Math.floor((wf[idx] || 0) * 1e6));
+      }
+    }
+    mix(Math.floor((audio && audio.duration) || 0));
+    mix(Math.floor((audio && audio.bpm) || 0));
+    return (h || 1) >>> 0;
+  }
+
   let genState = null;
   function rebuildAsset1State() {
     const gen = Generators.list[state.genIndex];
-    genState = gen.init(state.seed, {});
+    genState = gen.init(state.songSeed, state.seed, {
+      vectorDensity: state.vectorDensity,
+      vectorRandomness: state.vectorRandomness,
+    });
   }
   rebuildAsset1State();
 
@@ -691,13 +804,20 @@
       artist: state.artist,
       title: state.title,
       release,
-      releaseDate: todayDDMMYY(),
+      releaseDate: state.releaseDate || todayDDMMYY(),
       length: state.audio ? Audio.formatLength(state.audio.duration) : '',
       duration: state.audio ? state.audio.duration : 0,
       bitrate: state.audio ? state.audio.bitrate : 0,
       sampleRate: state.audio ? state.audio.sampleRate : 0,
       bpm: state.audio ? state.audio.bpm : 0,
       waveform: state.audio ? state.audio.waveform : null,
+      userOpts: {
+        asciiSpacing: state.asciiSpacing,
+        asciiThreshold: state.asciiThreshold,
+        asciiMode: state.asciiMode,
+        asciiCharset: state.asciiCharset,
+        vectorDensity: state.vectorDensity,
+      },
     };
   }
 
@@ -710,11 +830,7 @@
     if (!lastFrameTime) lastFrameTime = ts;
     const dt = (ts - lastFrameTime) / 1000;
     lastFrameTime = ts;
-    // Tab 5 (analyser) always animates; only CODEART honours the pause button.
-    const pausedForTab = (state.activeTab === 5) ? false : state.paused;
-    if (!pausedForTab) {
-      phaseT = (phaseT + dt / 15) % 1;
-    }
+    phaseT = (phaseT + dt / 15) % 1;
     renderActive();
     rafId = requestAnimationFrame(tick);
   }
