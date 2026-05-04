@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ON_Asset Generator</title>
+<title>ON_ASSET GENERATOR</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@300;400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=55">
+<link rel="stylesheet" href="styles.css?v=68">
 </head>
 <body>
 <header class="topbar">
@@ -71,6 +71,8 @@
       <button class="tab" data-tab="2">02_CODEART</button>
       <button class="tab" data-tab="3">03_SPINNER</button>
       <button class="tab" data-tab="4">04_ARTWORK</button>
+      <button class="tab" data-tab="5">05_ANALYSER</button>
+      <button class="tab" data-tab="6">06_VIDEO</button>
     </nav>
 
     <div class="tab-panels">
@@ -92,6 +94,16 @@
       <div class="tab-panel" data-panel="4">
         <div class="preview-wrap">
           <canvas id="canvas4" width="1080" height="1350"></canvas>
+        </div>
+      </div>
+      <div class="tab-panel" data-panel="5">
+        <div class="preview-wrap">
+          <canvas id="canvas5" width="1080" height="1920"></canvas>
+        </div>
+      </div>
+      <div class="tab-panel" data-panel="6">
+        <div class="preview-wrap">
+          <canvas id="canvas6" width="1080" height="1920"></canvas>
         </div>
       </div>
     </div>
@@ -235,6 +247,119 @@
         </section>
       </div>
 
+      <div class="ctrl-panel" data-ctrl="5">
+        <section class="panel">
+          <h2>ANALYSER</h2>
+          <div class="ctrl-group">
+            <span class="ctrl-label">LAYOUT</span>
+            <div class="pills wrap" id="layoutPills5">
+              <button class="pill active" data-layout="strips">STRIPS</button>
+              <button class="pill" data-layout="wire">WIRE</button>
+              <button class="pill" data-layout="ascii">ASCII</button>
+              <button class="pill" data-layout="twins">TWINS</button>
+            </div>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">STYLE</span>
+            <div class="pills wrap" id="stylePills5">
+              <button class="pill active" data-style="block">BLOCK</button>
+              <button class="pill" data-style="ascii">ASCII</button>
+              <button class="pill" data-style="dots">DOTS</button>
+            </div>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">DENSITY</span>
+            <input type="range" id="densitySlider5" min="60" max="180" value="180">
+            <span class="zoom-val" id="densityVal5">180%</span>
+          </div>
+          <div class="ctrl-group export-row">
+            <div class="export-stats">
+              <div><span>SIZE</span><b>1080 × 1920</b></div>
+              <div><span>TYPE</span><b id="exportTypeLabel5">MP4 · 15s</b></div>
+            </div>
+            <button class="btn primary full" id="export5">EXPORT 15s MP4</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="ctrl-panel" data-ctrl="6">
+        <section class="panel">
+          <h2>VIDEO</h2>
+          <label class="file-drop">
+            <input type="file" id="videoInput" accept="video/mp4,video/*">
+            <span class="file-label" id="videoLabel">UPLOAD MP4</span>
+          </label>
+          <div class="video-scrub no-video" id="videoScrub">
+            <div class="video-scrub-bar" id="videoScrubBar">
+              <div class="video-scrub-placeholder">[VIDEO REQUIRED]</div>
+              <div class="video-scrub-window" id="videoScrubWindow"></div>
+            </div>
+            <div class="video-scrub-meta">
+              <span class="ctrl-label">START</span>
+              <span class="zoom-val" id="videoStartVal">0:00.0</span>
+            </div>
+          </div>
+          <div class="ctrl-group">
+            <span class="ctrl-label">TYPE</span>
+            <div class="pills" id="videoTypePills">
+              <button class="pill active" data-vtype="overlay">OVERLAY</button>
+              <button class="pill" data-vtype="ascii">ASCII</button>
+            </div>
+          </div>
+
+          <div class="video-type-panel" data-vtype-panel="overlay">
+            <div class="ctrl-group">
+              <span class="ctrl-label">FRAME</span>
+              <div class="pills" id="videoOverlayFramePills">
+                <button class="pill active" data-vframe="boxed">BOXED</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="video-type-panel" data-vtype-panel="ascii" hidden>
+            <div class="ctrl-group">
+              <span class="ctrl-label">FRAME</span>
+              <div class="pills" id="videoAsciiFramePills">
+                <button class="pill active" data-vframe="boxed">BOXED</button>
+                <button class="pill" data-vframe="bleed">BLEED</button>
+                <button class="pill" data-vframe="contain">CONTAIN</button>
+              </div>
+            </div>
+            <div class="ctrl-group">
+              <span class="ctrl-label">STYLE</span>
+              <div class="pills" id="videoAsciiStylePills">
+                <button class="pill active" data-vstyle="block">BLOCK</button>
+                <button class="pill" data-vstyle="ascii">ASCII</button>
+                <button class="pill" data-vstyle="dots">DOTS</button>
+              </div>
+            </div>
+            <div class="ctrl-group">
+              <span class="ctrl-label">SIZE</span>
+              <input type="range" id="videoSizeSlider" min="8" max="32" value="14">
+              <span class="zoom-val" id="videoSizeVal">14px</span>
+            </div>
+            <div class="ctrl-group">
+              <span class="ctrl-label">GRID</span>
+              <input type="range" id="videoGridSlider" min="60" max="180" value="100">
+              <span class="zoom-val" id="videoGridVal">100%</span>
+            </div>
+            <div class="ctrl-group">
+              <span class="ctrl-label">SPACING</span>
+              <input type="range" id="videoSpacingSlider" min="0" max="50" value="0">
+              <span class="zoom-val" id="videoSpacingVal">0px</span>
+            </div>
+          </div>
+
+          <div class="ctrl-group export-row">
+            <div class="export-stats">
+              <div><span>SIZE</span><b>1080 × 1920</b></div>
+              <div><span>TYPE</span><b id="exportTypeLabel6">MP4 · 15s</b></div>
+            </div>
+            <button class="btn primary full" id="export6">EXPORT 15s MP4</button>
+          </div>
+        </section>
+      </div>
+
       <div class="ctrl-panel" data-ctrl="4">
         <section class="panel">
           <h2>ARTWORK</h2>
@@ -282,11 +407,13 @@
   </aside>
 </main>
 
-<script src="js/audio.js?v=55"></script>
-<script src="js/svg-loader.js?v=55"></script>
-<script src="js/generators.js?v=55"></script>
-<script src="js/assets.js?v=55"></script>
-<script src="js/recorder.js?v=55"></script>
-<script src="js/app.js?v=55"></script>
+<script src="js/audio.js?v=68"></script>
+<script src="js/svg-loader.js?v=68"></script>
+<script src="js/generators.js?v=68"></script>
+<script src="js/analyser.js?v=68"></script>
+<script src="js/assets.js?v=68"></script>
+<script src="js/video.js?v=68"></script>
+<script src="js/recorder.js?v=68"></script>
+<script src="js/app.js?v=68"></script>
 </body>
 </html>

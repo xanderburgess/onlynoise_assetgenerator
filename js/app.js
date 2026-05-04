@@ -2,7 +2,9 @@
 (function () {
   const Audio = window.OnlyNoiseAudio;
   const Generators = window.OnlyNoiseGenerators;
+  const Analyser = window.OnlyNoiseAnalyser;
   const Assets = window.OnlyNoiseAssets;
+  const Video = window.OnlyNoiseVideo;
   const Recorder = window.OnlyNoiseRecorder;
 
   // Version label sourced from this script's cache-bust query (?v=NN).
@@ -53,8 +55,23 @@
     // audio trim selection
     snippetStart: 0,        // seconds
     snippetDuration: 15,    // seconds, 15..20
+    // asset 5 (analyser)
+    seed5: Math.floor(Math.random() * 1e9),
+    layout5: 'strips',   // strips | wire | ascii | twins
+    style5: 'block',     // block | ascii | dots
+    density5: 1.8,       // grid density multiplier (0.6..1.8)
+    // asset 6 (video)
+    video: null,            // { video: HTMLVideoElement, url, duration }
+    videoStart: 0,          // seconds within the source video
+    videoType: 'overlay',   // 'overlay' | 'ascii'
+    videoFrameOverlay: 'boxed',
+    videoFrameAscii: 'boxed',
+    videoStyle: 'block',    // ascii: block | ascii | dots
+    videoSize: 14,          // ascii cell size px
+    videoGrid: 100,         // ascii grid % (60..180)
+    videoSpacing: 0,        // ascii extra spacing px
     // active tab
-    activeTab: 1, // 1=STICKER, 2=CODEART, 3=SPINNER, 4=ARTWORK
+    activeTab: 1, // 1=STICKER, 2=CODEART, 3=SPINNER, 4=ARTWORK, 5=ANALYSER, 6=VIDEO
   };
 
   // Tab index → renderer
@@ -63,6 +80,8 @@
     2: () => renderAsset1Preview(),
     3: () => renderAsset2Preview(),
     4: () => renderAsset4Preview(),
+    5: () => renderAsset5Preview(),
+    6: () => renderAsset6Preview(),
   };
 
   // Load brand SVGs for the sticker (asynchronously kicks off; render falls back until ready)
@@ -228,6 +247,7 @@
     if (!file) return;
     if (file.type.startsWith('image/')) handleArtworkFile(file);
     else if (file.type.startsWith('audio/') || /\.mp3$/i.test(file.name)) handleAudioFile(file);
+    else if (file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name)) handleVideoFile(file);
   }
 
   function attachDropTarget(el, opts) {
@@ -267,6 +287,7 @@
       handler: (f) => {
         if (input.id === 'audioInput') handleAudioFile(f);
         else if (input.id === 'artworkInput') handleArtworkFile(f);
+        else if (input.id === 'videoInput') handleVideoFile(f);
       },
     });
   });
@@ -318,6 +339,10 @@
       document.querySelectorAll('.ctrl-panel').forEach((p) => {
         p.classList.toggle('active', parseInt(p.dataset.ctrl, 10) === idx);
       });
+      // Auto-play (muted) while on the video tab; pause everywhere else so
+      // the element doesn't tick in the background.
+      if (idx === 6) playVideoForPreview();
+      else pauseVideoPreview();
       renderActive();
     });
   });
@@ -435,6 +460,224 @@
   }
   rebuildAsset1State();
 
+  // ---------- State for asset 5 (analyser) ----------
+  let analyserState = null;
+  function rebuildAnalyserState() {
+    if (Analyser) analyserState = Analyser.init(state.seed5);
+  }
+  rebuildAnalyserState();
+
+  // Tab 5 controls — layout, style, density, export
+  document.querySelectorAll('#layoutPills5 .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#layoutPills5 .pill').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.layout5 = b.dataset.layout;
+      renderActive();
+    });
+  });
+  document.querySelectorAll('#stylePills5 .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#stylePills5 .pill').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.style5 = b.dataset.style;
+      renderActive();
+    });
+  });
+  $('densitySlider5').addEventListener('input', (e) => {
+    state.density5 = parseInt(e.target.value, 10) / 100;
+    $('densityVal5').textContent = `${e.target.value}%`;
+    renderActive();
+  });
+
+  // ---------- Tab 6 (video) controls ----------
+  function fmtVideoTime(sec) {
+    if (!isFinite(sec) || sec < 0) sec = 0;
+    const m = Math.floor(sec / 60);
+    const rem = sec - m * 60;
+    const whole = Math.floor(rem);
+    const tenths = Math.round((rem - whole) * 10);
+    return `${m}:${whole.toString().padStart(2, '0')}.${tenths}`;
+  }
+  function clampVideoStart() {
+    if (!state.video) { state.videoStart = 0; return; }
+    const max = Math.max(0, state.video.duration - state.snippetDuration);
+    state.videoStart = Math.max(0, Math.min(max, state.videoStart));
+  }
+  function updateVideoScrubUI() {
+    const scrub = $('videoScrub');
+    if (!state.video) { scrub.classList.add('no-video'); return; }
+    scrub.classList.remove('no-video');
+    clampVideoStart();
+    const total = state.video.duration || 1;
+    const startPct = (state.videoStart / total) * 100;
+    const widthPct = Math.max(2, (state.snippetDuration / total) * 100);
+    const win = $('videoScrubWindow');
+    win.style.left = `${startPct}%`;
+    win.style.width = `${widthPct}%`;
+    $('videoStartVal').textContent = fmtVideoTime(state.videoStart);
+  }
+  // Wraps the video element back to videoStart whenever it crosses past the
+  // end of the selected window so the preview loops the chosen clip. Also
+  // self-heals if the element happens to be paused while we're on tab 6 —
+  // without this, the video silently stays paused after audio events that
+  // briefly steal focus, or if the source clip naturally ran past its end
+  // before our snippet-end check fired.
+  function syncVideoToPhase() {
+    if (!state.video) return;
+    const v = state.video.video;
+    if (!v.videoWidth) return;
+    const end = state.videoStart + state.snippetDuration;
+    if (v.currentTime < state.videoStart - 0.05 || v.currentTime >= end) {
+      try { v.currentTime = state.videoStart; } catch (_) {}
+    }
+    if (v.paused && state.activeTab === 6) {
+      v.play().catch(() => {});
+    }
+  }
+  function playVideoForPreview() {
+    if (!state.video) return;
+    const v = state.video.video;
+    v.muted = true;
+    v.loop = true;
+    if (v.paused) {
+      try { v.currentTime = state.videoStart; } catch (_) {}
+      v.play().catch(() => {});
+    }
+  }
+  function pauseVideoPreview() {
+    if (!state.video) return;
+    try { state.video.video.pause(); } catch (_) {}
+  }
+
+  async function handleVideoFile(file) {
+    if (!file) return;
+    $('videoLabel').textContent = file.name;
+    setStatus('LOADING VIDEO...', 'busy');
+    try {
+      const result = await Video.loadVideoFile(file);
+      // Release any prior object URL so we don't pile up blobs across re-uploads.
+      if (state.video && state.video.url) URL.revokeObjectURL(state.video.url);
+      state.video = {
+        video: result.video,
+        url: result.url,
+        duration: result.video.duration || 0,
+      };
+      state.videoStart = 0;
+      // Loop at the source level so the element never naturally ends; the
+      // snippet-bound wrap in syncVideoToPhase still drives the visible loop.
+      result.video.loop = true;
+      // Seek to first frame so something draws immediately even before play.
+      try { result.video.currentTime = 0; } catch (_) {}
+      updateVideoScrubUI();
+      if (state.activeTab === 6) playVideoForPreview();
+      setStatus('VIDEO LOADED', 'ok');
+      renderActive();
+    } catch (err) {
+      console.error(err);
+      setStatus('VIDEO ERROR', '');
+    }
+  }
+  $('videoInput').addEventListener('change', (e) => {
+    handleVideoFile(e.target.files && e.target.files[0]);
+  });
+
+  // TYPE pills (overlay / ascii) — also swaps the visible setting block below.
+  document.querySelectorAll('#videoTypePills .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#videoTypePills .pill').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.videoType = b.dataset.vtype;
+      document.querySelectorAll('.video-type-panel').forEach((p) => {
+        p.hidden = (p.dataset.vtypePanel !== state.videoType);
+      });
+      renderActive();
+    });
+  });
+
+  // FRAME pills — separate sets per type so each remembers its own frame.
+  document.querySelectorAll('#videoOverlayFramePills .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#videoOverlayFramePills .pill').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.videoFrameOverlay = b.dataset.vframe;
+      renderActive();
+    });
+  });
+  document.querySelectorAll('#videoAsciiFramePills .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#videoAsciiFramePills .pill').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.videoFrameAscii = b.dataset.vframe;
+      renderActive();
+    });
+  });
+  document.querySelectorAll('#videoAsciiStylePills .pill').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#videoAsciiStylePills .pill').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.videoStyle = b.dataset.vstyle;
+      renderActive();
+    });
+  });
+  $('videoSizeSlider').addEventListener('input', (e) => {
+    state.videoSize = parseInt(e.target.value, 10);
+    $('videoSizeVal').textContent = `${state.videoSize}px`;
+    renderActive();
+  });
+  $('videoGridSlider').addEventListener('input', (e) => {
+    state.videoGrid = parseInt(e.target.value, 10);
+    $('videoGridVal').textContent = `${state.videoGrid}%`;
+    renderActive();
+  });
+  $('videoSpacingSlider').addEventListener('input', (e) => {
+    state.videoSpacing = parseInt(e.target.value, 10);
+    $('videoSpacingVal').textContent = `${state.videoSpacing}px`;
+    renderActive();
+  });
+
+  // Video position scrubber — drag the window to set the in-point. The
+  // window width = audio snippet duration as a proportion of video length.
+  (function () {
+    const bar = $('videoScrubBar');
+    const win = $('videoScrubWindow');
+    let drag = null;
+    function pxToSeconds(dx) {
+      const rect = bar.getBoundingClientRect();
+      return (dx / rect.width) * (state.video ? state.video.duration : 0);
+    }
+    function pointerToSeconds(clientX) {
+      const rect = bar.getBoundingClientRect();
+      return ((clientX - rect.left) / rect.width) * (state.video ? state.video.duration : 0);
+    }
+    win.addEventListener('pointerdown', (e) => {
+      if (!state.video) return;
+      e.preventDefault();
+      win.setPointerCapture(e.pointerId);
+      drag = { startX: e.clientX, startStart: state.videoStart };
+    });
+    win.addEventListener('pointermove', (e) => {
+      if (!drag || !state.video) return;
+      const dt = pxToSeconds(e.clientX - drag.startX);
+      state.videoStart = drag.startStart + dt;
+      updateVideoScrubUI();
+    });
+    function endDrag(e) {
+      if (!drag) return;
+      drag = null;
+      try { win.releasePointerCapture(e.pointerId); } catch (_) {}
+    }
+    win.addEventListener('pointerup', endDrag);
+    win.addEventListener('pointercancel', endDrag);
+    bar.addEventListener('pointerdown', (e) => {
+      if (!state.video) return;
+      if (e.target.closest('.video-scrub-window')) return;
+      const t = pointerToSeconds(e.clientX);
+      state.videoStart = Math.max(0, t - state.snippetDuration / 2);
+      updateVideoScrubUI();
+    });
+  })();
+
   // ---------- Helpers ----------
   function paletteFor(cw) { return COLORWAYS[cw]; }
   function todayDDMMYY() {
@@ -450,6 +693,7 @@
       release,
       releaseDate: todayDDMMYY(),
       length: state.audio ? Audio.formatLength(state.audio.duration) : '',
+      duration: state.audio ? state.audio.duration : 0,
       bitrate: state.audio ? state.audio.bitrate : 0,
       sampleRate: state.audio ? state.audio.sampleRate : 0,
       bpm: state.audio ? state.audio.bpm : 0,
@@ -466,7 +710,9 @@
     if (!lastFrameTime) lastFrameTime = ts;
     const dt = (ts - lastFrameTime) / 1000;
     lastFrameTime = ts;
-    if (!state.paused) {
+    // Tab 5 (analyser) always animates; only CODEART honours the pause button.
+    const pausedForTab = (state.activeTab === 5) ? false : state.paused;
+    if (!pausedForTab) {
       phaseT = (phaseT + dt / 15) % 1;
     }
     renderActive();
@@ -515,6 +761,38 @@
       bevelHi: state.bevelHi / 100,
       bevelLo: state.bevelLo / 100,
       shadowOp: state.shadowOp / 100,
+    });
+  }
+
+  function renderAsset5Preview() {
+    if (!Analyser) return;
+    const canvas = $('canvas5');
+    const ctx = canvas.getContext('2d');
+    const pal = paletteFor(state.cw);
+    const meta = metaFor();
+    Analyser.render(ctx, phaseT, analyserState, pal, meta, {
+      layout: state.layout5,
+      style: state.style5,
+      density: state.density5,
+    });
+  }
+
+  function renderAsset6Preview() {
+    if (!Video) return;
+    const canvas = $('canvas6');
+    const ctx = canvas.getContext('2d');
+    const pal = paletteFor(state.cw);
+    const meta = metaFor();
+    syncVideoToPhase();
+    const v = state.video ? state.video.video : null;
+    const frame = (state.videoType === 'ascii') ? state.videoFrameAscii : state.videoFrameOverlay;
+    Video.render(ctx, phaseT, v, pal, meta, {
+      type: state.videoType,
+      frame,
+      style: state.videoStyle,
+      size: state.videoSize,
+      grid: state.videoGrid,
+      spacing: state.videoSpacing,
     });
   }
 
@@ -598,8 +876,13 @@
     const t = `MP4 · ${durStr}`;
     const e1 = $('exportTypeLabel1'); if (e1) e1.textContent = t;
     const e2 = $('exportTypeLabel2'); if (e2) e2.textContent = t;
+    const e5 = $('exportTypeLabel5'); if (e5) e5.textContent = t;
+    const e6 = $('exportTypeLabel6'); if (e6) e6.textContent = t;
     const ex1 = $('export1'); if (ex1) ex1.textContent = `EXPORT ${durStr} MP4`;
     const ex2 = $('export2'); if (ex2) ex2.textContent = `EXPORT ${durStr} MP4`;
+    const ex5 = $('export5'); if (ex5) ex5.textContent = `EXPORT ${durStr} MP4`;
+    const ex6 = $('export6'); if (ex6) ex6.textContent = `EXPORT ${durStr} MP4`;
+    if (typeof updateVideoScrubUI === 'function') updateVideoScrubUI();
   }
 
   function showTrimPicker() {
@@ -784,6 +1067,27 @@
     if (preview) stopPreview(); else startPreview();
   });
 
+  // Spacebar always — and only — toggles the audio preview, mirroring the
+  // trim PREVIEW button. Run in capture phase and preventDefault outside
+  // text-typing fields so a button/file-input that happens to still hold
+  // focus (e.g. right after picking a file) never gets re-activated by space.
+  document.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space' && e.key !== ' ') return;
+    const t = e.target;
+    if (t) {
+      if (t.tagName === 'TEXTAREA' || t.isContentEditable) return;
+      if (t.tagName === 'INPUT') {
+        const type = (t.type || 'text').toLowerCase();
+        const TYPING = ['text', 'search', 'url', 'email', 'tel', 'password', 'number'];
+        if (TYPING.includes(type)) return;
+      }
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (!state.audio || !state.audio.audioBuffer) return;
+    if (preview) stopPreview(); else startPreview();
+  }, { capture: true });
+
   function buildAudioSource() {
     if (!state.audio || !state.audio.audioBuffer) return null;
     return Audio.createRecordingSource(state.audio.audioBuffer, state.snippetStart, state.snippetDuration);
@@ -871,5 +1175,93 @@
     const cwName = COLORWAYS[state.cw].name.toLowerCase();
     Recorder.downloadCanvasPNG(canvas, `${fileBase()}-sleeve-${cwName}.png`);
     setStatus('EXPORTED', 'ok');
+  });
+
+  $('export5').addEventListener('click', async () => {
+    if (!Analyser) return;
+    const canvas = $('canvas5');
+    const pal = paletteFor(state.cw);
+    const meta = metaFor();
+    const ctx = canvas.getContext('2d');
+
+    const btn = $('export5');
+    btn.disabled = true;
+    stopPreview();
+    const dur = state.snippetDuration;
+    const audio = buildAudioSource();
+    setStatus(`RECORDING ${dur}s${audio ? ' + AUDIO' : ''}...`, 'busy');
+    try {
+      const blob = await Recorder.record(canvas, dur * 1000, 30, (t) => {
+        Analyser.render(ctx, t, analyserState, pal, meta, {
+          layout: state.layout5,
+          style: state.style5,
+          density: state.density5,
+        });
+      }, (p) => setStatus(`RECORDING ${Math.round(p * 100)}%`, 'busy'), { audio });
+      const cwName = COLORWAYS[state.cw].name.toLowerCase();
+      const ext = Recorder.extensionForMime(blob.type);
+      Recorder.downloadBlob(blob, `${fileBase()}-analyser-${cwName}.${ext}`);
+      setStatus('EXPORTED', 'ok');
+    } catch (err) {
+      console.error(err);
+      setStatus('EXPORT FAILED', '');
+      alert('Export failed: ' + (err.message || err));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('export6').addEventListener('click', async () => {
+    if (!Video) return;
+    if (!state.video) {
+      alert('Upload a video first.');
+      return;
+    }
+    const canvas = $('canvas6');
+    const pal = paletteFor(state.cw);
+    const meta = metaFor();
+    const ctx = canvas.getContext('2d');
+    const v = state.video.video;
+    const frame = (state.videoType === 'ascii') ? state.videoFrameAscii : state.videoFrameOverlay;
+
+    const btn = $('export6');
+    btn.disabled = true;
+    stopPreview();
+    const dur = state.snippetDuration;
+    const audio = buildAudioSource();
+    setStatus(`RECORDING ${dur}s${audio ? ' + AUDIO' : ''}...`, 'busy');
+
+    // Drive the source video so it plays in lock-step with the recording. We
+    // seek to the in-point, play it muted, and let the renderer sample the
+    // current frame each tick — far simpler than manual seek-per-frame which
+    // is unreliable across browsers for arbitrary timestamps.
+    try { v.currentTime = state.videoStart; } catch (_) {}
+    v.muted = true;
+    try { await v.play(); } catch (_) {}
+
+    try {
+      const blob = await Recorder.record(canvas, dur * 1000, 30, (t) => {
+        Video.render(ctx, t, v, pal, meta, {
+          type: state.videoType,
+          frame,
+          style: state.videoStyle,
+          size: state.videoSize,
+          grid: state.videoGrid,
+          spacing: state.videoSpacing,
+        });
+      }, (p) => setStatus(`RECORDING ${Math.round(p * 100)}%`, 'busy'), { audio });
+      const cwName = COLORWAYS[state.cw].name.toLowerCase();
+      const ext = Recorder.extensionForMime(blob.type);
+      const tag = state.videoType === 'ascii' ? 'video-ascii' : 'video-overlay';
+      Recorder.downloadBlob(blob, `${fileBase()}-${tag}-${cwName}.${ext}`);
+      setStatus('EXPORTED', 'ok');
+    } catch (err) {
+      console.error(err);
+      setStatus('EXPORT FAILED', '');
+      alert('Export failed: ' + (err.message || err));
+    } finally {
+      try { v.pause(); } catch (_) {}
+      btn.disabled = false;
+    }
   });
 })();

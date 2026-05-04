@@ -2,6 +2,41 @@
 window.OnlyNoiseAudio = (function () {
   let audioCtx;
 
+  // The currently-active realtime AnalyserNode, set by previewSection() or
+  // createRecordingSource() while audio is playing. Asset 5 reads from this
+  // to drive its visualizations off the actual decoded audio.
+  let activeAnalyser = null;
+  function setActiveAnalyser(a) { activeAnalyser = a; }
+  function getActiveAnalyser() { return activeAnalyser; }
+
+  // The currently-active playback descriptor (preview or recording), used so
+  // that audio-reactive visualisations can know exactly which song-second is
+  // being played right now. Cleared on stop.
+  //
+  // Shape: { startedAt, songStart, duration, loop } where startedAt is the
+  // AudioContext currentTime captured at the moment source.start() ran.
+  let activePlayback = null;
+  function getPlaybackTime() {
+    if (!activePlayback || !audioCtx) return null;
+    const elapsed = audioCtx.currentTime - activePlayback.startedAt;
+    if (elapsed < 0) return null;
+    if (activePlayback.loop) {
+      const wrapped = elapsed % activePlayback.duration;
+      return activePlayback.songStart + wrapped;
+    }
+    if (elapsed > activePlayback.duration) return null;
+    return activePlayback.songStart + elapsed;
+  }
+
+  function makeAnalyser(ctx) {
+    const node = ctx.createAnalyser();
+    node.fftSize = 2048;
+    node.smoothingTimeConstant = 0.7;
+    node.minDecibels = -90;
+    node.maxDecibels = -10;
+    return node;
+  }
+
   function getCtx() {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     return audioCtx;
@@ -298,16 +333,33 @@ window.OnlyNoiseAudio = (function () {
     const dest = ctx.createMediaStreamDestination();
     const source = ctx.createBufferSource();
     source.buffer = audioBuffer;
-    source.connect(dest);
+    const analyser = makeAnalyser(ctx);
+    source.connect(analyser);
+    analyser.connect(dest);
     let stopped = false;
     return {
       stream: dest.stream,
-      start() { source.start(0, startTime, duration); },
+      analyser,
+      start() {
+        source.start(0, startTime, duration);
+        activePlayback = {
+          startedAt: ctx.currentTime,
+          songStart: startTime,
+          duration,
+          loop: false,
+        };
+        setActiveAnalyser(analyser);
+      },
       stop() {
         if (stopped) return;
         stopped = true;
         try { source.stop(); } catch (_) {}
         try { source.disconnect(); } catch (_) {}
+        try { analyser.disconnect(); } catch (_) {}
+        if (activeAnalyser === analyser) {
+          setActiveAnalyser(null);
+          activePlayback = null;
+        }
       },
     };
   }
@@ -321,7 +373,9 @@ window.OnlyNoiseAudio = (function () {
     if (ctx.state === 'suspended') ctx.resume();
     const source = ctx.createBufferSource();
     source.buffer = audioBuffer;
-    source.connect(ctx.destination);
+    const analyser = makeAnalyser(ctx);
+    source.connect(analyser);
+    analyser.connect(ctx.destination);
     if (loop !== false) {
       source.loop = true;
       source.loopStart = startTime;
@@ -330,20 +384,45 @@ window.OnlyNoiseAudio = (function () {
     } else {
       source.start(0, startTime, duration);
     }
+    activePlayback = {
+      startedAt: ctx.currentTime,
+      songStart: startTime,
+      duration,
+      loop: loop !== false,
+    };
+    setActiveAnalyser(analyser);
     let stopped = false;
     return {
+      analyser,
       setLoopBounds(s, d) {
         source.loopStart = s;
         source.loopEnd = s + d;
+        if (activePlayback) {
+          activePlayback.songStart = s;
+          activePlayback.duration = d;
+        }
       },
       stop() {
         if (stopped) return;
         stopped = true;
         try { source.stop(); } catch (_) {}
         try { source.disconnect(); } catch (_) {}
+        try { analyser.disconnect(); } catch (_) {}
+        if (activeAnalyser === analyser) {
+          setActiveAnalyser(null);
+          activePlayback = null;
+        }
       },
     };
   }
 
-  return { analyzeFile, formatLength, createRecordingSource, previewSection, detectDrop };
+  return {
+    analyzeFile,
+    formatLength,
+    createRecordingSource,
+    previewSection,
+    detectDrop,
+    getActiveAnalyser,
+    getPlaybackTime,
+  };
 })();

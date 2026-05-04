@@ -882,6 +882,68 @@ window.OnlyNoiseGenerators = (function () {
     ctx.restore();
   }
 
+  // ---------- BOXED FRAME (matches Figma 10040-70) ----------
+  // Dotted register-grid: vertical dotted lines at safe-zone L/R, horizontal
+  // dotted lines at safe-zone top/bottom, plus a header strip line and a
+  // footer-tick line aligned with the small "01"/"00" corner labels. A
+  // 4-line metadata block sits 40px inside the safe-zone top-left.
+  function drawBoxedFrame(ctx, t, palette, meta) {
+    const w = ctx.canvas.width, h = ctx.canvas.height;
+    const sz = getSafeZone(w, h);
+    ctx.save();
+    ctx.strokeStyle = palette.fg;
+    ctx.fillStyle = palette.fg;
+
+    const x0 = sz.x, y0 = sz.y;
+    const x1 = sz.x + sz.w, y1 = sz.y + sz.h;
+
+    ctx.save();
+    ctx.setLineDash([2, 4]);
+    ctx.lineWidth = 1;
+    // header strip ~190px from top
+    ctx.beginPath(); ctx.moveTo(0, 190); ctx.lineTo(w, 190); ctx.stroke();
+    // safe-zone top
+    ctx.beginPath(); ctx.moveTo(0, y0); ctx.lineTo(w, y0); ctx.stroke();
+    // safe-zone bottom
+    ctx.beginPath(); ctx.moveTo(0, y1); ctx.lineTo(w, y1); ctx.stroke();
+    // footer strip ~190px from bottom
+    ctx.beginPath(); ctx.moveTo(0, h - 190); ctx.lineTo(w, h - 190); ctx.stroke();
+    // verticals at safe-zone L/R
+    ctx.beginPath(); ctx.moveTo(x0, 0); ctx.lineTo(x0, h); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, h); ctx.stroke();
+    ctx.restore();
+
+    // Small corner labels — "01" outside-bottom-left of safe zone, "00" outside-bottom-right
+    ctx.font = '400 9.4px "Roboto Mono", monospace';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('01', x0 - 32, y1 + 14);
+    ctx.fillText('00', x1 + 12, y1 + 14);
+
+    // Metadata text block — 40px inside safe-zone top-left, two columns
+    const tx = x0 + 40;
+    const ty = y0 + 40 + 14; // baseline of first row
+    const colW = 168;
+    const lineH = 18;
+    const groupGap = 24;
+
+    ctx.font = '500 14px "Roboto Mono", monospace';
+    ctx.fillText(meta.artist.toUpperCase(), tx, ty);
+    ctx.fillText('"' + meta.title.toUpperCase() + '"', tx + colW, ty);
+
+    ctx.font = '300 14px "Roboto Mono", monospace';
+    const row2 = ty + groupGap + lineH - 14;
+    ctx.fillText('CATALOG NO:', tx, row2);
+    ctx.fillText(meta.release, tx + colW, row2);
+    const row3 = row2 + lineH + 6;
+    ctx.fillText('TIME:', tx, row3);
+    const tcDisplay = meta.length
+      ? `${meta.length.replace(':', ';')};${pad2(Math.floor(((15 * t) % 1) * 24))}`
+      : `00;00;${pad2(Math.floor(15 * t))};${pad2(Math.floor(((15 * t) % 1) * 24))}`;
+    ctx.fillText(tcDisplay, tx + colW, row3);
+
+    ctx.restore();
+  }
+
   // ---------- top-level draw ----------
   // Visual layer is rendered to an offscreen canvas at full size, then drawn onto
   // the main canvas with optional zoom. Frame chrome is drawn unscaled.
@@ -926,5 +988,12 @@ window.OnlyNoiseGenerators = (function () {
     else drawContainFrame(ctx, t, palette, meta);
   }
 
-  return { list: generators, render: renderAsset1, getSafeZone };
+  return {
+    list: generators,
+    render: renderAsset1,
+    getSafeZone,
+    drawBleedFrame,
+    drawContainFrame,
+    drawBoxedFrame,
+  };
 })();
